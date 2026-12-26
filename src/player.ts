@@ -40,17 +40,18 @@ export type PlayerOptions = {
   diskMB?: number;
   /** How long to keep what isn't used, in days. 14 by default. It is removed when a player is opened after that. */
   diskDays?: number;
-  /**
-   * An `AudioContext` to play through, for example one the app also uses for other sounds. The player makes its own by default.
-   * It needs the songs' sample rate, 48000 from `makeChunks`, so make it with that. `play` resumes it, but `close` leaves it open.
-   */
-  context?: AudioContext;
   /** Gets manifests and chunks, for example with extra headers. Pass its options on, because the player uses them to cancel downloads. The browser's own by default. */
   fetch?: Fetch;
 };
 
 /** START_DELAY gives the browser time to have the first sound ready. In seconds; the others are in milliseconds. */
 const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
+
+/**
+ * Samples of silence that LAME puts at the start of every file, at any rate. The file says so, and most browsers leave them out.
+ * Safari doesn't: it gives everything in the file, so the sound would be 12 ms late.
+ */
+const ENCODER_DELAY = 576;
 
 function loadSongs(manifestUrls: string | string[], fetch: Fetch) {
   return Promise.all([manifestUrls].flat().map(url => loadSong(url, fetch)));
@@ -70,9 +71,8 @@ export class Player {
   /** Changes to the playlist happen in the order they were asked for, however long their manifests take. */
   private changes: Promise<unknown> = Promise.resolve();
   private index = 0;
+  /** Belongs to the app, so we never close it. */
   private context: AudioContext;
-  /** Did we make the context, so that it's ours to close? */
-  private ownsContext: boolean;
   private fetch: Fetch;
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
@@ -92,24 +92,35 @@ export class Player {
   private snippetDue = false;
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Loads the manifest of one song, or of each song in a playlist, which can be empty. The chunks are expected next to it. */
-  static async open(manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14, context, fetch = globalThis.fetch }: PlayerOptions = {}) {
+  /**
+   * Loads the manifest of one song, or of each song in a playlist, which can be empty. The chunks are expected next to it.
+   *
+   * The context must have the sample rate the songs were prepared with, so always make it with one: `new AudioContext({ sampleRate: 48000 })`,
+   * unless you gave `makeChunks` another.
+   * It stays yours: `play` resumes it if needed, but only you close it, which closes the player too.
+   */
+  static async open(context: AudioContext, manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14, fetch = globalThis.fetch }: PlayerOptions = {}) {
     const songs = await loadSongs(manifestUrls, fetch);
-    return new Player(songs, memoryMB * 1e6, await Disk.openSoon(diskMB * 1e6, diskDays), fetch, context);
+    const disk = await Disk.openSoon(diskMB * 1e6, diskDays);
+    try {
+      return new Player(context, songs, memoryMB * 1e6, disk, fetch);
+    } catch (error) {
+      disk?.close();
+      throw error;
+    }
   }
 
   /** Removes every song kept on this device, for example when someone logs out. Close the players first, or they may store more. */
   static clearDisk() { return clearDisk(); }
 
-  private constructor(songs: Song[], memory: number, disk: Disk | null, fetch: Fetch, context?: AudioContext) {
+  private constructor(context: AudioContext, songs: Song[], memory: number, disk: Disk | null, fetch: Fetch) {
+    if (context.state === 'closed') throw new Error('The AudioContext is closed.');
+    this.context = context;
     this.songs = songs;
     this.fetch = fetch;
-    this.ownsContext = !context;
-    // What `makeChunks` uses.
-    this.sampleRate = context?.sampleRate ?? this.manifest?.sampleRate ?? 48000;
-    this.check(songs);
     // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
-    this.context = context ?? new AudioContext({ latencyHint: 'interactive', sampleRate: this.sampleRate });
+    this.sampleRate = context.sampleRate;
+    this.check(songs);
     this.output = this.context.createGain();
     this.output.connect(this.context.destination);
     this.context.addEventListener('statechange', this.interrupted);
@@ -256,13 +267,13 @@ export class Player {
     this.snippet();
   }
 
+  /** Leaves the context open. */
   close() {
     if (this.closed) return;
     this.pause();
     this.closed = true;
     this.context.removeEventListener('statechange', this.interrupted);
     this.loader.close();
-    if (this.ownsContext) void this.context.close();
   }
 
   // --- State
@@ -286,11 +297,14 @@ export class Player {
     else console.error('The player can\'t play:', error);
   }
 
-  /** For example by a phone call. */
-  private interrupted = () => { if (this.context.state !== 'running') this.pause(); };
+  /** For example by a phone call, or by the app. */
+  private interrupted = () => {
+    if (this.context.state === 'closed') this.close();
+    else if (this.context.state !== 'running') this.pause();
+  };
 
   private unlock() {
-    // Rejects only when the player is being closed.
+    // Rejects only when the context is being closed.
     if (this.context.state !== 'running') this.context.resume().catch(() => {});
   }
 
@@ -310,7 +324,8 @@ export class Player {
   }
 
   private check(songs: Song[]) {
-    if (songs.some(song => song.manifest.sampleRate !== this.sampleRate)) throw new Error(`Every song needs the sample rate of the player, which is ${this.sampleRate}.`);
+    const other = songs.find(song => song.manifest.sampleRate !== this.sampleRate)?.manifest.sampleRate;
+    if (other) throw new Error(`The song's sample rate is ${other}, but the AudioContext's is ${this.sampleRate}. Make it with new AudioContext({ sampleRate: ${other} }).`);
   }
 
   private whenLoaded(manifestUrls: string | string[], change: (songs: Song[]) => void) {
@@ -394,9 +409,10 @@ export class Player {
 
   private piece(chunk = this.chunkOf(this.at), track = this.index) { return this.songs[track]!.pieces[chunk]!; }
 
-  /** The sample a chunk's file begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
-  private fileStart(chunk: number, { chunkSamples, overlapSamples } = this.song) {
-    return chunk * chunkSamples - overlapSamples;
+  /** The sample a decoded chunk begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
+  private bufferStart(buffer: AudioBuffer, chunk: number, { totalSamples, chunkSamples, overlapSamples } = this.song) {
+    const start = chunk * chunkSamples, length = Math.min(chunkSamples, totalSamples - start) + 2 * overlapSamples;
+    return start - overlapSamples - (buffer.length > length ? ENCODER_DELAY : 0);
   }
 
   private goTo(ms: number) {
@@ -442,7 +458,7 @@ export class Player {
         const from = run.end - start, chunk = this.chunkOf(from, song), buffer = this.loader.get(this.piece(chunk, track));
         // Too late happens at the end of a song, while its last bit is still on its way to the speakers.
         if (!buffer || this.timeOf(run.end) < this.context.currentTime) return;
-        const first = this.fileStart(chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
+        const first = this.bufferStart(buffer, chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
         run.sound.add(buffer, this.timeOf(run.end), from - first, to - first);
         run.end = start + to;
       }
@@ -501,7 +517,7 @@ export class Player {
   private playSnippet(sample: number) {
     const chunk = this.chunkOf(sample), buffer = this.loader.get(this.piece(chunk));
     if (!buffer) return false;
-    const from = Math.round(sample) - this.fileStart(chunk);
+    const from = Math.round(sample) - this.bufferStart(buffer, chunk);
     if (from < buffer.length) playSnippet(this.output, buffer, from);
     this.snippetAt = performance.now();
     return true;

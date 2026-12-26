@@ -9,7 +9,8 @@ Plays songs in the browser from small chunks, so a long song never has to be dec
 - `wgp` (browser): the player.
 
 ```ts
-const player = await Player.open('/songs/123/manifest.json');
+const context = new AudioContext({ sampleRate: 48000 }); // must match the server, see "Sample rate"
+const player = await Player.open(context, '/songs/123/manifest.json');
 player.on('state', ({ from, to }) => {});
 player.on('error', error => {}); // without this, errors go to console.error
 
@@ -26,7 +27,7 @@ player.state; player.position; player.duration; player.manifest;
 To play several songs one after the other, give it a list of manifests:
 
 ```ts
-const player = await Player.open(['/songs/123/manifest.json', '/songs/456/manifest.json']);
+const player = await Player.open(context, ['/songs/123/manifest.json', '/songs/456/manifest.json']);
 player.on('track', ({ from, to }) => {}); // another song is the current one
 
 player.next();
@@ -50,14 +51,33 @@ player.on('playlist', () => {}); // `tracks` changed, and maybe `track`
 
 Only `setPlaylist` stops the sound. If you remove the current song, the next one starts, or the one before it if it was the last. If a manifest can't be loaded, `add` and `setPlaylist` reject and the playlist stays as it was.
 
-A single address is a playlist of one song. A playlist can also be empty, after `Player.open()` without songs, or when you remove the last one. `track` is then -1 and `manifest` is undefined, and `play` gives an error, because there is nothing to play.
+A single address is a playlist of one song. A playlist can also be empty, after `Player.open(context)` without songs, or when you remove the last one. `track` is then -1 and `manifest` is undefined, and `play` gives an error, because there is nothing to play.
 
 `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
+
+## Sample rate
+
+**The server and the client must use the same sample rate.** You set it on both sides:
+
+```ts
+// Server: 48000 by default, or 44100
+await makeChunks(source, format, channels, dir, { sampleRate: 48000 });
+
+// Client: the same number
+const context = new AudioContext({ sampleRate: 48000 });
+```
+
+Most apps should use 48000 and never think about it again. Use 44100 if the player has to fit into an audio setup that already runs at that rate.
+
+- **Always write it out on the client.** `new AudioContext()` without it takes the rate of the device, so it can work on your computer and fail on someone else's.
+- **If they differ, the player refuses the song.** `Player.open`, `add` and `setPlaylist` reject, and the error names both rates. Otherwise the browser would convert every chunk separately, which can be heard where they join.
+- **All songs in a player need the same rate.** To change it, prepare the songs again, at a new address.
+- **Uploads can have any rate.** `makeChunks` converts them. Listeners' devices can too, because the browser converts the finished sound.
 
 ## Memory and disk
 
 ```ts
-await Player.open(songs, {
+await Player.open(context, songs, {
   memoryMB: 64,  // about how much memory to use for audio, at least 8
   diskMB: 256,   // how much to keep on the device, 0 for nothing
   diskDays: 14,  // how long to keep what isn't played
@@ -70,16 +90,21 @@ These are the defaults. The player keeps songs on the device by itself, so they 
 
 Songs that weren't played for `diskDays` are removed the next time a player is opened, because a page can't do anything while it is closed. They can be played by anyone who uses the same browser and can get their manifest, so clear them when that matters.
 
-## Your own AudioContext and fetch
+## The AudioContext
 
-The player uses the browser's by default. You can pass your own:
+You make the `AudioContext`, and it stays yours. You can share it between players and with the app's other sounds.
+
+- Make it with the sample rate of the songs, as explained above.
+- `play`, `wind` and `scrub` resume it if needed. If you suspend it, or a phone call does, the player pauses.
+- `player.close()` leaves it open. Call `context.close()` once nothing needs it any more. That closes its players too.
+
+## Your own fetch
+
+The player uses the browser's by default. You can pass your own, for example to send a token:
 
 ```ts
-const context = new AudioContext({ sampleRate: 48000 }); // the rate `makeChunks` uses
-
-await Player.open(songs, {
-  context, // to share one with the app's other sounds
-  fetch: (url, options) => { // for example to send a token
+await Player.open(context, songs, {
+  fetch: (url, options) => {
     const headers = new Headers(options?.headers);
     headers.set('Authorization', `Bearer ${token}`);
     return fetch(url, { ...options, headers });
@@ -87,16 +112,14 @@ await Player.open(songs, {
 });
 ```
 
-The context needs the songs' sample rate, or `Player.open` rejects. `play` resumes it, and the player pauses when it is suspended. `close` leaves it open, because it's yours.
-
-Pass the `options` on in `fetch`, because the player uses them to cancel downloads. If it returns a response you made yourself, use absolute addresses for the manifests.
+Pass the `options` on, because the player uses them to cancel downloads. If it returns a response you made yourself, use absolute addresses for the manifests.
 
 ## Visualisations and effects
 
 All sound goes through `player.output`, a `GainNode` that is connected to the speakers. Connect an analyser to draw a live waveform or spectrum:
 
 ```ts
-const { output } = player, { context } = output;
+const { output } = player;
 
 const analyser = context.createAnalyser();
 output.connect(analyser);
@@ -133,7 +156,7 @@ If a manifest can't be loaded there is no player yet, so `Player.open` rejects i
 const showError = error => {}; // tell the listener
 
 try {
-  const player = await Player.open('/songs/123/manifest.json');
+  const player = await Player.open(context, '/songs/123/manifest.json');
   player.on('error', showError);
 } catch (error) {
   showError(error);

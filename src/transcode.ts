@@ -5,7 +5,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Chunk, Manifest } from './manifest.ts';
 
-const RATE = 48000, CHUNK_SAMPLES = RATE * 10, OVERLAP_SAMPLES = RATE / 10, POINT = 256;
+/** In seconds. Both are whole numbers of samples at every rate in RATES. */
+const CHUNK = 10, OVERLAP = .1;
+/** ffmpeg would silently change most others, because MP3 doesn't have them. */
+const RATES = [44100, 48000] as const;
+/** Samples per point of the waveform. A chunk has to be a whole number of points at every rate, or the points would drift. */
+const POINT = 250;
 /** How many chunks are encoded at the same time, each by its own ffmpeg. */
 const ENCODERS = 4;
 
@@ -25,12 +30,12 @@ function ffmpeg(args: string[]) {
 }
 
 /** Yields the song's samples as floats, channels interleaved, one chunk at a time. */
-async function* decode(source: string, format: string, channels: number) {
+async function* decode(source: string, format: string, channels: number, rate: number, chunkSamples: number) {
   // Naming the format stops ffmpeg from guessing one that can open other files, such as a playlist.
-  const { child, done } = ffmpeg(['-f', format, '-i', source, '-map', '0:a:0', '-ac', `${channels}`, '-ar', `${RATE}`, '-f', 'f32le', '-']);
+  const { child, done } = ffmpeg(['-f', format, '-i', source, '-map', '0:a:0', '-ac', `${channels}`, '-ar', `${rate}`, '-f', 'f32le', '-']);
   child.stdin.end();
   try {
-    let samples = new Float32Array(CHUNK_SAMPLES * channels), bytes = Buffer.from(samples.buffer), filled = 0;
+    let samples = new Float32Array(chunkSamples * channels), bytes = Buffer.from(samples.buffer), filled = 0;
     for await (const data of child.stdout as AsyncIterable<Buffer>) {
       for (let read = 0; read < data.length;) {
         const copied = data.copy(bytes, filled, read);
@@ -38,7 +43,7 @@ async function* decode(source: string, format: string, channels: number) {
         filled += copied;
         if (filled === bytes.length) {
           yield samples;
-          samples = new Float32Array(CHUNK_SAMPLES * channels);
+          samples = new Float32Array(chunkSamples * channels);
           bytes = Buffer.from(samples.buffer);
           filled = 0;
         }
@@ -52,9 +57,9 @@ async function* decode(source: string, format: string, channels: number) {
 }
 
 // MP3, because every browser decodes it to exactly the samples that went in. iPhones before iOS 18.4 can't read Ogg.
-async function encode(parts: Float32Array[], channels: number, dir: string, file: string): Promise<Chunk> {
+async function encode(parts: Float32Array[], channels: number, rate: number, dir: string, file: string): Promise<Chunk> {
   const path = join(dir, file);
-  const { child, done } = ffmpeg(['-f', 'f32le', '-ar', `${RATE}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', '-y', path]);
+  const { child, done } = ffmpeg(['-f', 'f32le', '-ar', `${rate}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', '-y', path]);
   for (const part of parts) child.stdin.write(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
   child.stdin.end();
   await done;
@@ -63,14 +68,14 @@ async function encode(parts: Float32Array[], channels: number, dir: string, file
 }
 
 /**
- * Makes up OVERLAP_SAMPLES of sound to go before the start or after the end of a song, by turning the song around that point.
+ * Makes up `length` samples of sound to go before the start or after the end of a song, by turning the song around that point.
  * It joins on smoothly, so a song that starts or ends in the middle of a sound is still accurate there, and can follow another.
  */
-function continuation(samples: Float32Array, channels: number, side: 'before' | 'after') {
-  const made = new Float32Array(OVERLAP_SAMPLES * channels), last = samples.length / channels - 1;
-  for (let i = 0; i < OVERLAP_SAMPLES; i++) {
+function continuation(samples: Float32Array, channels: number, length: number, side: 'before' | 'after') {
+  const made = new Float32Array(length * channels), last = samples.length / channels - 1;
+  for (let i = 0; i < length; i++) {
     const away = Math.min(i + 1, last);
-    const [edge, from, to] = side === 'before' ? [0, away, OVERLAP_SAMPLES - 1 - i] : [last, last - away, i];
+    const [edge, from, to] = side === 'before' ? [0, away, length - 1 - i] : [last, last - away, i];
     for (let c = 0; c < channels; c++) made[to * channels + c] = 2 * samples[edge * channels + c]! - samples[from * channels + c]!;
   }
   return made;
@@ -104,33 +109,37 @@ function measure(samples: Float32Array, channels: number, channel: number) {
 /**
  * Cuts a song into chunks in `dir`. The manifest is written last, so if it's there, so is everything else.
  * With `waveform` it also measures the song, for apps that draw it.
+ * `sampleRate` is 48000 by default. The player's `AudioContext` has to be made with the same one.
  */
 export async function makeChunks(
-  source: string, format: string, sourceChannels: number, dir: string, { waveform = false }: { waveform?: boolean } = {},
+  source: string, format: string, sourceChannels: number, dir: string,
+  { waveform = false, sampleRate = 48000 }: { waveform?: boolean; sampleRate?: typeof RATES[number] } = {},
 ): Promise<Manifest> {
+  if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
+  const chunkSamples = sampleRate * CHUNK, overlapSamples = Math.round(sampleRate * OVERLAP);
   const channels = Math.min(2, sourceChannels), chunks: Promise<Chunk>[] = [];
   // Three lists per channel, in the order the manifest describes.
   const points: Uint8Array[][] = Array.from({ length: channels * 3 }, () => []);
   let totalSamples = 0;
-  const overlap = OVERLAP_SAMPLES * channels, nothing: Float32Array = new Float32Array(0);
+  const overlap = overlapSamples * channels, nothing: Float32Array = new Float32Array(0);
   // A chunk is written once the one after it is known, because its file ends with the start of that one.
   let before = nothing, current: Float32Array | null = null;
   const encoding: Promise<Chunk>[] = [];
   async function write(next: Float32Array) {
     if (!current) return;
     if (encoding.length >= ENCODERS) await encoding.shift();
-    if (!before.length) before = continuation(current, channels, 'before');
+    if (!before.length) before = continuation(current, channels, overlapSamples, 'before');
     let after = next.subarray(0, overlap);
     // The song ends within the overlap.
-    if (after.length < overlap) after = concat(after, continuation(concat(before, current, next), channels, 'after')).subarray(0, overlap);
-    const job = encode([before, current, after], channels, dir, `${chunks.length}.mp3`);
+    if (after.length < overlap) after = concat(after, continuation(concat(before, current, next), channels, overlapSamples, 'after')).subarray(0, overlap);
+    const job = encode([before, current, after], channels, sampleRate, dir, `${chunks.length}.mp3`);
     job.catch(() => {}); // Reported where it is awaited, which may be a little later.
     encoding.push(job);
     chunks.push(job);
     before = current.subarray(-overlap);
   }
   try {
-    for await (const samples of decode(source, format, channels)) {
+    for await (const samples of decode(source, format, channels, sampleRate, chunkSamples)) {
       if (waveform) for (let c = 0; c < channels; c++) measure(samples, channels, c).forEach((list, i) => points[c * 3 + i]!.push(list));
       await write(samples);
       current = samples;
@@ -145,7 +154,7 @@ export async function makeChunks(
   if (!totalSamples) throw new UnreadableAudio('The file has no sound in it.');
 
   const manifest: Manifest = {
-    version: 4, sampleRate: RATE, channels, totalSamples, chunkSamples: CHUNK_SAMPLES, overlapSamples: OVERLAP_SAMPLES,
+    version: 4, sampleRate, channels, totalSamples, chunkSamples, overlapSamples,
     chunks: await Promise.all(chunks),
   };
   if (waveform) {

@@ -41,7 +41,7 @@ The `README.md` shows the player's API. The host app handles everything else: ac
 
 ### Preparing a song
 
-`makeChunks(source, format, sourceChannels, dir, { waveform })` decodes with ffmpeg to 48 kHz, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
+`makeChunks(source, format, sourceChannels, dir, { waveform, sampleRate })` decodes with ffmpeg to 48 kHz, or 44.1 kHz if asked for, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
 
 - `format` is ffmpeg's name for the container (`mp3`, `wav`, `flac`, `ogg`, `aac`, `mov`). It is passed explicitly so that ffmpeg can't guess a format that opens other files, such as a playlist. Work it out from the file's content, not its name: the npm package `music-metadata` can do this.
 - `waveform` is off by default. With `true` it also writes `waveform.bin`, and the manifest gets a `waveform` entry that names it.
@@ -55,6 +55,8 @@ Three things make the joins inaudible. Keep all three.
 1. **Every file has 100 ms of extra sound on both sides**, which the player skips, so the least accurate part of an MP3 is never heard. It is real audio from the neighbouring chunks. Where the song starts or ends, `continuation` in `transcode.ts` makes it up by turning the song around that point.
 2. **Chunks are placed by sample number** on the `AudioContext` clock. Each starts on the sample after the previous one ends, also from one song to the next, and nothing waits for an "ended" event.
 3. **The `AudioContext` runs at the manifest's sample rate.** Otherwise the browser would resample each chunk separately, which can be heard at the joins.
+
+Safari on a Mac (26.6) leaves the encoder's delay in: every decoded chunk is too long, and its sound 576 samples late, which is 12 ms at 48 kHz. `bufferStart` in `player.ts` sees that from the length and skips it, so `position` is right for apps that depend on timing.
 
 ### Loading
 
@@ -86,13 +88,13 @@ One bad chunk doesn't hold up the others:
 
 ### Playlist
 
-`Player.open` takes one manifest address or a list. One address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` always uses 48 kHz.
+`Player.open` takes the app's `AudioContext`, and one manifest address or a list. One address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` uses 48 kHz unless told otherwise.
 
 Songs follow each other without a gap. `schedule` lines up every chunk that is decoded, on into the next songs. `follow` changes the current song, and fires `track`, once you hear it, up to 50 ms late. If the next song isn't there in time, the player buffers at its start. It pauses at the end of the last song.
 
 `setPlaylist`, `add`, `remove` and `move` change the playlist, and all go through `edit`. It gives the loader the new list, which forgets songs that are gone from memory but not from disk. The next song may already be lined up, 10 to 30 seconds ahead. If it is no longer next, `cut` in `output.ts` takes it back and `schedule` lines up the right one. The current song isn't touched.
 
-The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. The `AudioContext` is made when the player opens, at 48 kHz if there is no song yet, unless the app passed its own. Later songs must match its rate.
+The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. Songs added later must match the rate of the `AudioContext` too.
 
 Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones.
 
@@ -104,7 +106,7 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 
 | Decision | Reason |
 |---|---|
-| MP3 | An iPhone on iOS 18.3.2 couldn't decode any Ogg file, and WebKit on a Mac cut 128 samples off the start of Ogg Vorbis. MP3 decoded to the exact length, with no shift, on that iPhone and in Chromium, Firefox and WebKit. |
+| MP3 | An iPhone on iOS 18.3.2 couldn't decode any Ogg file, and WebKit on a Mac cut 128 samples off the start of Ogg Vorbis. MP3 decoded to the exact length, with no shift, on that iPhone and in Chromium, Firefox and WebKit at the time. Safari 26.6 turned out to add a fixed 576 samples, which the player skips. |
 | Separate files, not one file with byte ranges | They are simpler to serve and cache, and the browser's Cache API refuses partial responses. One file may pay off with thousands of songs in cloud storage. |
 | Waveform optional, in its own file | It was almost the whole manifest: 748 of 749 KB for a stereo song of about 8 minutes. The player doesn't use it, so only apps that draw the song ask for it and download it. Version 1 of the manifest had it inside. |
 | ffmpeg only on the server | Common browser builds of ffmpeg are GPL, which is a problem in app stores. Keep ffmpeg out of anything shipped to users. A Docker image that contains it also counts as distributing it. |
@@ -114,7 +116,9 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 | Made-up sound around a song | Without it, a sound that went on from one song into the next had a click at the join: a roughness of 0.17, against 0.0003 with it. |
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost, so not when trying the demo on a phone. |
 | Songs are only gapless if the uploads were | The player adds no gap and removes none. It doesn't guess which silence to trim or smooth over a join, because that could change the music. Lossless files keep their exact length. Many MP3, M4A and AAC files have a little silence added by their encoder, and ffmpeg can't always tell. |
-| Only `context` and `fetch` can be injected | Apps have a reason to: sharing one `AudioContext`, and sending headers. The timers, clocks, IndexedDB and `crypto` are the same everywhere, and `diskMB: 0` turns the disk off. |
+| The app makes and closes the `AudioContext` | Then it is always clear who controls it, and players and other sounds can share one. `play` still resumes it, because browsers only allow that from a click or tap. |
+| The sample rate is set on both sides, and has to match | The player can't pick it, because the app makes the `AudioContext`. 44.1 kHz is for apps that already have an audio setup at that rate. Others aren't offered, because MP3 doesn't have most of them and ffmpeg would silently use another. |
+| Of the rest, only `fetch` can be injected | Apps have a reason to: sending headers. The timers, clocks, IndexedDB and `crypto` are the same everywhere, and `diskMB: 0` turns the disk off. |
 | One `output` node, not separate hooks before and after effects | Apps build their own chain behind it with plain Web Audio, and can tap that anywhere. It can be changed at any time, and the player needs no code for it. |
 | The player holds the playlist | It needs to know what comes next to play songs without a gap. |
 
@@ -127,7 +131,7 @@ With one stereo song of about 8 minutes, on a Mac:
 | | |
 |---|---|
 | Preparation | 6.5 s |
-| Result | 50 chunks, 9.9 MB, plus a manifest of about 6 KB. The optional waveform is 561 KB. |
+| Result | 50 chunks, 9.9 MB, plus a manifest of about 6 KB. The optional waveform is about 575 KB (calculated). |
 | Memory in the player | about 16 MB decoded (calculated) and 10 MB compressed |
 | Jump to a part not yet downloaded, with 400 ms added to each request | 428–455 ms |
 | Jump once everything is downloaded, with the network off | 15–56 ms |

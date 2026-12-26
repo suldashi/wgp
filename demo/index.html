@@ -38,7 +38,9 @@ const log = text => { $('log').textContent += text + '\n'; };
 addEventListener('error', event => log(`Error: ${event.message}`));
 addEventListener('unhandledrejection', event => log(`Error: ${event.reason}`));
 
-const player = window.player = await Player.open(await (await fetch('/playlist.json')).json());
+// What `makeChunks` uses by default.
+const context = new AudioContext({ sampleRate: 48000 });
+const player = window.player = await Player.open(context, await (await fetch('/playlist.json')).json());
 
 player.on('state', ({ from, to }) => {
   log(`${(player.position / 1000).toFixed(2)} s: ${from} → ${to}`);
@@ -73,17 +75,15 @@ $('seek').onchange = () => { dragging = false; };
 })();
 
 // Does this browser decode the first song's chunks, to exactly the right length, and how fast?
-const { chunks, chunkSamples, overlapSamples, totalSamples, sampleRate } = player.tracks[0];
-const context = new AudioContext({ sampleRate });
+const { chunks, chunkSamples, overlapSamples, totalSamples } = player.tracks[0];
 for (const n of new Set([0, 1, chunks.length - 1])) {
   if (!chunks[n]) continue;
   const data = await (await fetch(`/song/0/${chunks[n].file}`)).arrayBuffer(), started = performance.now();
   try {
     const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples - n * chunkSamples, chunkSamples) + 2 * overlapSamples;
-    log(`${chunks[n].file}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
+    log(`${chunks[n].file}: ${length === expected ? 'exact length' : length > expected ? `${length - expected} samples too long, which the player corrects` : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
   } catch (error) { log(`${chunks[n].file}: CAN'T DECODE. ${error}`); }
 }
-await context.close();
 </script>
 </body>
 </html>

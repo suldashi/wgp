@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
+import { Disk } from '../src/disk.ts';
 import type { Manifest } from '../src/manifest.ts';
 import { Player, type PlayerOptions } from '../src/player.ts';
 
@@ -23,11 +24,11 @@ class FakeContext extends EventTarget {
   constructor({ sampleRate }: { sampleRate: number }) { super(); context = this; this.sampleRate = sampleRate; }
   get currentTime() { return performance.now() / 1000; }
   async resume() { this.state = 'running'; this.dispatchEvent(new Event('statechange')); }
-  async close() { this.state = 'closed'; }
+  async close() { this.state = 'closed'; this.dispatchEvent(new Event('statechange')); }
   async decodeAudioData(data: { song: string; chunk: number }) {
     if (damaged.has(data.chunk)) throw new Error('damaged');
     const start = data.chunk * CHUNK;
-    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP };
+    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP + extra };
   }
   createGain() {
     const none = () => {};
@@ -54,6 +55,8 @@ async function pass(ms: number) {
     await new Promise(resolve => setImmediate(resolve));
   }
 }
+/** Samples that the browser should have left out of every decoded chunk. */
+let extra = 0;
 /** Every connection between two nodes. */
 let links: [unknown, unknown][] = [];
 let now = 0;
@@ -61,10 +64,9 @@ let now = 0;
 let rate = RATE;
 
 beforeEach(() => {
-  started = []; links = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
+  started = []; links = []; extra = 0; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
-  Object.assign(globalThis, { AudioContext: FakeContext });
   rate = RATE;
   mock.method(globalThis, 'fetch', async (input: string | URL) => {
     const url = new URL(input, 'http://x/song/'), [song, name] = url.pathname.split('/').slice(-2) as [string, string];
@@ -77,8 +79,10 @@ beforeEach(() => {
 });
 afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
 
+const newContext = (sampleRate = RATE) => new FakeContext({ sampleRate }) as unknown as AudioContext;
+
 async function open(urls: string | string[] = 'manifest.json', options?: PlayerOptions) {
-  const player = await Player.open(urls, options), states: string[] = [];
+  const player = await Player.open(newContext(), urls, options), states: string[] = [];
   player.on('state', ({ to }) => states.push(to));
   return { player, states };
 }
@@ -95,6 +99,17 @@ test('plays every chunk exactly after the one before, then pauses at the end', a
   player.play();
   await pass(100);
   assert.ok(player.position < 200, 'starts over from the end');
+});
+
+test('skips the silence of the encoder if the browser left it in', async () => {
+  extra = 1152;
+  const { player } = await open();
+  await pass(100);
+  player.play();
+  await pass(100);
+  player.scrub(1000);
+  await pass(100);
+  assert.deepEqual(started.map(s => [s.chunk, s.offset]), [[0, .576], [1, .576], [2, .576], [0, 1.576]]);
 });
 
 test('waits for a chunk that is late, and carries on from the same place', async () => {
@@ -193,22 +208,38 @@ test('an interruption pauses, and nothing happens after closing', async () => {
   assert.equal(player.state, 'paused');
 });
 
-test('plays through a context of the app, and leaves it open', async () => {
-  const own = new FakeContext({ sampleRate: RATE }), shared = own as unknown as AudioContext;
-  const { player } = await open('manifest.json', { context: shared });
-  assert.equal(context, own, 'made no other');
+test('the context belongs to the app: closing the player leaves it open, and closing it closes the player', async () => {
+  const { player } = await open(), own = context;
   await pass(100);
   player.play();
   await pass(100);
-  assert.deepEqual([player.state, started.length > 0], ['playing', true]);
   player.close();
   await pass(100);
   assert.equal(own.state, 'running');
-  assert.ok(started.every(s => s.stopped !== undefined), 'but silences its own sound');
-  rate = 44100;
-  await assert.rejects(Player.open('manifest.json', { context: shared }), /needs the sample rate/);
-  const empty = await Player.open([], { context: shared });
-  await assert.rejects(empty.add('manifest.json'), /needs the sample rate/);
+  assert.ok(started.length && started.every(s => s.stopped !== undefined), 'but silences its own sound');
+
+  const shared = own as unknown as AudioContext, second = await Player.open(shared, 'manifest.json');
+  await pass(100);
+  second.play();
+  await pass(100);
+  assert.equal(second.state, 'playing');
+  started = [];
+  await own.close();
+  assert.equal(second.state, 'paused');
+  second.play();
+  await pass(100);
+  assert.deepEqual([second.state, started], ['paused', []]);
+});
+
+test('a context that can\'t be used is refused, without leaving the disk open', async () => {
+  const closed = mock.fn(), disk = { limit: 0, has: () => false, close: closed } as unknown as Disk;
+  mock.method(Disk, 'openSoon', async () => disk);
+  await assert.rejects(Player.open(newContext(44100), 'manifest.json'), /sample rate is 1000, but the AudioContext's is 44100/);
+  assert.equal(closed.mock.callCount(), 1);
+  const context = newContext();
+  await context.close();
+  await assert.rejects(Player.open(context, 'manifest.json'), /is closed/);
+  assert.equal(closed.mock.callCount(), 2);
 });
 
 test('all sound goes through the output, which goes to the speakers', async () => {
@@ -739,8 +770,8 @@ test('the playlist can become empty, and playing it is an error', async () => {
 test('a player can be opened without songs, and closed again', async () => {
   const logged = mock.method(console, 'error', () => {}).mock;
   rate = 48000;
-  const player = await Player.open();
-  assert.deepEqual([player.track, player.duration, context.sampleRate], [-1, 0, 48000]);
+  const player = await Player.open(newContext(48000));
+  assert.deepEqual([player.track, player.duration], [-1, 0]);
   player.play();
   assert.deepEqual([player.state, logged.callCount()], ['paused', 1]);
   assert.match(String(logged.calls[0]!.arguments[1]), /nothing to play/);
@@ -750,8 +781,8 @@ test('a player can be opened without songs, and closed again', async () => {
   await pass(100);
   assert.deepEqual([player.track, player.state], [0, 'playing']);
   rate = 44100;
-  await assert.rejects(player.add('b/manifest.json'), /needs the sample rate/);
+  await assert.rejects(player.add('b/manifest.json'), /sample rate is 44100/);
   assert.equal(player.state, 'playing');
   player.close();
-  (await Player.open([])).close();
+  (await Player.open(newContext(), [])).close();
 });
