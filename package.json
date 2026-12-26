@@ -18,6 +18,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
+    "convert": "node --disable-warning=ExperimentalWarning demo/convert.ts",
     "demo": "node --disable-warning=ExperimentalWarning demo/serve.ts",
     "test": "node --test \"test/*.test.ts\"",
     "test:browser": "node --disable-warning=ExperimentalWarning --test \"test/browser/*.test.ts\"",
