@@ -1,0 +1,31 @@
+{
+  "name": "wgp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./dist/player.js",
+    "./manifest": "./dist/manifest.js",
+    "./serve": "./dist/serve.js",
+    "./transcode": "./dist/transcode.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "demo": "node --disable-warning=ExperimentalWarning demo/serve.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3"
+  },
+  "license": "MIT",
+  "author": "Ermir Suldashi"
+}

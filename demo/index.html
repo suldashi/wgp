@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WGP test</title>
+<style>
+  body { max-width: 480px; margin: 0 auto; padding: 20px; font: 16px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 20px; }
+  #time { font-size: 40px; font-variant-numeric: tabular-nums; }
+  input { width: 100%; height: 48px; touch-action: none; }
+  .row { display: flex; gap: 8px; margin: 12px 0; }
+  button { flex: 1; min-height: 56px; font: inherit; touch-action: none; user-select: none; -webkit-user-select: none; }
+  pre { font-size: 13px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>WGP test</h1>
+<div id="time">Loading</div>
+<div id="state"></div>
+<input id="seek" type="range" min="0" step="10" value="0" aria-label="Position">
+<div class="row">
+  <button id="back">Hold: reverse</button>
+  <button id="toggle">Play</button>
+  <button id="forward">Hold: forward</button>
+</div>
+<div class="row"><button id="join">Play the next join (starts 3 s before it)</button></div>
+<pre id="log"></pre>
+<script type="module">
+import { Player } from '/src/player.ts';
+
+const $ = id => document.getElementById(id);
+const log = text => { $('log').textContent += text + '\n'; };
+addEventListener('error', event => log(`Error: ${event.message}`));
+addEventListener('unhandledrejection', event => log(`Error: ${event.reason}`));
+
+const player = window.player = await Player.open('/song/manifest.json');
+const { chunks, chunkSamples, overlapSamples, totalSamples, sampleRate } = player.manifest;
+$('seek').max = player.duration;
+
+player.on('state', ({ from, to }) => {
+  log(`${(player.position / 1000).toFixed(2)} s: ${from} → ${to}`);
+  $('toggle').textContent = to === 'playing' || to === 'buffering' ? 'Pause' : 'Play';
+});
+player.on('error', error => log(`Error: ${error}`));
+
+$('toggle').onclick = () => player.state === 'playing' || player.state === 'buffering' ? player.pause() : player.play();
+$('join').onclick = () => {
+  const length = chunkSamples / sampleRate * 1000, next = Math.ceil((player.position + 3001) / length) * length;
+  player.seek(next - 3000);
+  player.play();
+};
+for (const [id, rate] of [['back', -4], ['forward', 4]]) {
+  $(id).onpointerdown = event => { $(id).setPointerCapture(event.pointerId); player.wind(rate); };
+  $(id).onlostpointercapture = () => player.wind(0);
+  $(id).oncontextmenu = event => event.preventDefault();
+}
+let dragging = false;
+$('seek').oninput = () => { dragging = true; player.scrub(Number($('seek').value)); };
+$('seek').onchange = () => { dragging = false; };
+(function show() {
+  $('time').textContent = `${(player.position / 1000).toFixed(2)} s`;
+  $('state').textContent = `${player.state}, of ${(player.duration / 1000).toFixed(2)} s`;
+  if (!dragging) $('seek').value = player.position;
+  requestAnimationFrame(show);
+})();
+
+// Does this browser decode the chunks, to exactly the right length, and how fast?
+const context = new AudioContext({ sampleRate });
+for (const n of new Set([0, 1, chunks.length - 1])) {
+  if (!chunks[n]) continue;
+  const data = await (await fetch(`/song/${chunks[n]}`)).arrayBuffer(), started = performance.now();
+  try {
+    const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples, (n + 1) * chunkSamples + overlapSamples) - Math.max(0, n * chunkSamples - overlapSamples);
+    log(`${chunks[n]}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
+  } catch (error) { log(`${chunks[n]}: CAN'T DECODE. ${error}`); }
+}
+await context.close();
+</script>
+</body>
+</html>
