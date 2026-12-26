@@ -90,7 +90,7 @@ export class Player {
   private run: { sound: Run; startedAt: number; end: number } | null = null;
   private winding: { rate: number; since: number; resume: boolean } | null = null;
   private snippetAt = -Infinity;
-  /** Scrubbed to a place that hasn't been heard yet, because it's still loading or the last snippet was too recent. */
+  /** Scrubbed to a place that hasn't been heard yet, because it's still loading, the last snippet was too recent or the context isn't running. */
   private snippetDue = false;
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -126,7 +126,7 @@ export class Player {
     this.check(songs);
     this.output = this.context.createGain();
     this.output.connect(this.context.destination);
-    this.context.addEventListener('statechange', this.interrupted);
+    this.context.addEventListener('statechange', this.contextChanged);
     this.loader = new Loader(this.context, memory, disk, fetch);
     this.loader.onload = piece => this.loaded(piece);
     this.loader.onerror = (piece, error) => this.missing(piece, error);
@@ -275,7 +275,7 @@ export class Player {
     if (this.closed) return;
     this.pause();
     this.closed = true;
-    this.context.removeEventListener('statechange', this.interrupted);
+    this.context.removeEventListener('statechange', this.contextChanged);
     this.loader.close();
   }
 
@@ -300,10 +300,11 @@ export class Player {
     else console.error('The player can\'t play:', error);
   }
 
-  /** For example by a phone call, or by the app. */
-  private interrupted = () => {
+  private contextChanged = () => {
     if (this.context.state === 'closed') this.close();
+    // For example by a phone call, or by the app.
     else if (this.context.state !== 'running') this.pause();
+    else this.snippet();
   };
 
   private unlock() {
@@ -438,6 +439,7 @@ export class Player {
   /** Plays from where we are, or waits for the chunk that is needed. */
   private start() {
     if (this.at >= this.song.totalSamples) return this.ended();
+    this.snippetDue = false;
     const piece = this.piece(), rate = this.song.sampleRate;
     this.loader.need(piece);
     if (!this.loader.get(piece)) return this.go('buffering');
@@ -497,7 +499,7 @@ export class Player {
   private loaded(piece: Piece) {
     if (this.run) this.ranDry() ? this.stall() : this.schedule();
     else if (this.current === 'buffering' && piece === this.piece()) this.start();
-    else if (this.snippetDue) this.snippet();
+    else this.snippet();
   }
 
   private missing(piece: Piece, error: unknown) {
@@ -507,15 +509,18 @@ export class Player {
     this.report(error);
   }
 
-  /** Plays the snippet that is due, now or as soon as it can. */
+  /** Plays the snippet that is due, if there is one, now or as soon as it can. */
   private snippet() {
     clearTimeout(this.snippetTimer);
+    if (!this.snippetDue) return;
     const wait = SCRUB_EVERY - (performance.now() - this.snippetAt);
     if (wait > 0) this.snippetTimer = setTimeout(() => this.snippet(), wait);
     else if (this.playSnippet(this.at)) this.snippetDue = false;
   }
 
   private playSnippet(sample: number) {
+    // Its clock stands still, so every snippet would start at the same moment, all at once when it runs again.
+    if (this.context.state !== 'running') return false;
     const chunk = this.chunkOf(sample), buffer = this.loader.get(this.piece(chunk));
     if (!buffer) return false;
     const from = Math.round(sample) - this.bufferStart(buffer, chunk);

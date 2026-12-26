@@ -194,6 +194,29 @@ test('scrubbing pauses, and always sounds the place where you stop', async () =>
   assert.deepEqual([started.at(-1)!.chunk, started.at(-1)!.offset], [4, 4]);
 });
 
+test('scrubbing and winding before the browser allows sound don\'t pile up', async () => {
+  const { player } = await open(), resume = context.resume.bind(context);
+  context.resume = async () => {};
+  await pass(100);
+  player.wind(4);
+  await pass(1000);
+  for (let ms = 0; ms <= 2000; ms += 100) { player.scrub(ms); await pass(50); }
+  assert.equal(started.length, 0);
+  await resume();
+  await pass(100);
+  assert.deepEqual(started.map(s => s.offset), [2], 'only the place where you stopped');
+});
+
+test('a snippet that is still due doesn\'t sound over the song', async () => {
+  const { player } = await open();
+  await pass(100);
+  player.scrub(1000);
+  player.scrub(2000);
+  player.play();
+  await pass(200);
+  assert.deepEqual(started.map(s => [s.chunk, s.offset]), [[0, 1], [0, 2], [1, 0], [2, 0]]);
+});
+
 test('an interruption pauses, and nothing happens after closing', async () => {
   const { player } = await open();
   await pass(100);
