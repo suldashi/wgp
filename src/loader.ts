@@ -3,8 +3,11 @@ import type { Disk } from './disk.ts';
 import type { Chunk, Manifest } from './manifest.ts';
 import { download, type Fetch, Refused, retryDelay, sleep } from './net.ts';
 
-/** How many chunks to keep decoded: the current one, two ahead and one behind. With little memory, only the first MIN_DECODED. */
-const DECODED = 4, MIN_DECODED = 2, AHEAD = 2;
+/**
+ * What to keep decoded: the current chunk, as many after it as make up AHEAD seconds, and one behind.
+ * With little memory only the first of those, but at least MIN_DECODED chunks.
+ */
+const AHEAD = 20, MIN_DECODED = 2;
 /** Of how many of the next songs to have the first chunk ready. */
 const NEXT_SONGS = 3;
 /** Playback can ask for a chunk that just failed right away, but only this often, because seeking can ask many times a second. */
@@ -174,14 +177,30 @@ export class Loader {
   /** Decides what each layer wants, now that the playhead is somewhere else or the playlist is different. */
   private plan(center: Piece) {
     const { songs } = this, song = songs.findIndex(({ pieces }) => pieces.includes(center));
-    // Browsers keep decoded audio as 32-bit floats.
-    const decoded = Math.max(...songs.map(({ manifest: m }) => (m.chunkSamples + 2 * m.overlapSamples) * m.channels * 4));
-    const count = Math.min(DECODED, Math.max(MIN_DECODED, Math.floor(this.memory / decoded)));
-    this.room = this.memory - count * decoded;
-
     const { pieces } = songs[song]!, at = pieces.indexOf(center), before = pieces.slice(0, at), after = pieces.slice(at);
-    const next = songs.slice(song + 1).flatMap(({ pieces }) => pieces);
-    this.near = [...[...after, ...next].slice(0, AHEAD + 1), ...before.slice(-1)].slice(0, count);
+
+    // Songs can have chunks of different lengths.
+    const around: [Piece | undefined, Manifest][] = [];
+    let ahead = 0;
+    fill: for (let n = song; n < songs.length; n++) {
+      const { manifest, pieces } = songs[n]!;
+      for (const piece of n === song ? after : pieces) {
+        if (ahead >= AHEAD) break fill;
+        around.push([piece, manifest]);
+        if (piece !== center) ahead += manifest.chunkSamples / manifest.sampleRate;
+      }
+    }
+    // At the start of a song there is none, but its room is kept, or files would be downloaded into it and soon be thrown out.
+    around.push([before.at(-1), songs[song]!.manifest]);
+    this.near = [];
+    this.room = this.memory;
+    for (const [piece, { chunkSamples, overlapSamples, channels }] of around) {
+      // Browsers keep decoded audio as 32-bit floats.
+      const decoded = (chunkSamples + 2 * overlapSamples) * channels * 4;
+      if (this.near.length >= MIN_DECODED && decoded > this.room) break;
+      if (piece) this.near.push(piece);
+      this.room -= decoded;
+    }
 
     // The songs you may go to next, then the rest of this one: from here to the end, and then from the start.
     const starts = [...songs.slice(song + 1, song + 1 + NEXT_SONGS), songs[song]!, ...songs.slice(Math.max(0, song - 1), song)].map(({ pieces }) => pieces[0]!);

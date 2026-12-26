@@ -74,11 +74,21 @@ Most apps should use 48000 and never think about it again. Use 44100 if the play
 - **All songs in a player need the same rate.** To change it, prepare the songs again, at a new address.
 - **Uploads can have any rate.** `makeChunks` converts them. Listeners' devices can too, because the browser converts the finished sound.
 
+## Chunk length
+
+Chunks are 10 seconds long. You can choose another length on the server, from 5 to 60 seconds:
+
+```ts
+await makeChunks(source, format, channels, dir, { chunkSeconds: 5 });
+```
+
+The player reads it from the manifest, so there is nothing to set there, and songs in one playlist can differ. Shorter chunks start sooner after a jump to a part that isn't downloaded yet, but take more requests and somewhat more data, because every file has 0.2 seconds extra. To change it for a song you already prepared, prepare it again, at a new address.
+
 ## Memory and disk
 
 ```ts
 await Player.open(context, songs, {
-  memoryMB: 64,  // about how much memory to use for audio, at least 8
+  memoryMB: 64,  // about how much memory to use for audio, at least room for two chunks: 8 if they are 10 seconds
   diskMB: 256,   // how much to keep on the device, 0 for nothing
   diskDays: 14,  // how long to keep what isn't played
 });

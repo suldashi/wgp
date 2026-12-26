@@ -4,7 +4,7 @@ For whoever picks this project up, with no earlier knowledge of it. Written 26 D
 
 ## What this is
 
-A library that plays long songs in the browser without decoding them whole. A server cuts each song into 10-second MP3 files and writes a manifest. The browser player downloads those files and plays them as one unbroken song.
+A library that plays long songs in the browser without decoding them whole. A server cuts each song into MP3 files of 10 seconds, or another length you choose, and writes a manifest. The browser player downloads those files and plays them as one unbroken song.
 
 A browser normally decodes the whole song, which takes about 192 MB of memory for a song of about 8 minutes. The player holds about 16 MB of decoded audio at a time.
 
@@ -47,6 +47,7 @@ The `README.md` shows the player's API. The host app handles everything else: ac
 `makeChunks(source, format, sourceChannels, dir, { waveform, sampleRate })` decodes with ffmpeg to 48 kHz, or 44.1 kHz if asked for, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
 
 - `format` is ffmpeg's name for the container (`mp3`, `wav`, `flac`, `ogg`, `aac`, `mov`). It is passed explicitly so that ffmpeg can't guess a format that opens other files, such as a playlist. Work it out from the file's content, not its name: the npm package `music-metadata` can do this.
+- `chunkSeconds` is 10 by default, and from 5 to 60. It is rounded to a whole number of waveform points, or those would drift. The player takes the length from the manifest.
 - `waveform` is off by default. With `true` it also writes `waveform.bin`, and the manifest gets a `waveform` entry that names it.
 - The manifest is written last. If it exists, the song is complete.
 - If preparation fails, the caller removes the folder. `UnreadableAudio` means ffmpeg ran but failed, which is nearly always a bad file.
@@ -88,13 +89,13 @@ Browsers let timers go off only once a second in a hidden tab, and Chrome only o
 
 `Loader` has three layers for the whole playlist. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk or the playlist changes:
 
-1. **Decoded audio**, about 3.9 MB per stereo chunk: the current chunk, two ahead and one behind. What is ahead runs on into the next song.
+1. **Decoded audio**, about 3.9 MB per stereo chunk: the current chunk, those that make up the next 20 seconds (two of the usual 10) and one behind. What is ahead runs on into the next song.
 2. **Compressed files**, about 0.2 MB each: those same chunks, then the first chunk of the next three songs, this one and the previous one, then the rest of this song, from the playhead to the end and then from the start.
 3. **Files on disk**: all of those, then the rest of this song if it didn't fit in memory, and then all of the next song.
 
 There are no endless loops. The layers look again after a tick while playing, a seek, another song, a change to the playlist, a download or a decode.
 
-`memoryMB` (64 by default) limits both together, approximately. Decoded audio takes its part first, and files get what is left: about 48 MB, or 40 minutes. When that is full, files that are no longer wanted go, the oldest first. The current and next chunk are always kept, so it never uses less than about 8 MB.
+`memoryMB` (64 by default) limits both together, approximately. Decoded audio takes its part first, and files get what is left: about 48 MB, or 40 minutes. When that is full, files that are no longer wanted go, the oldest first. The current and next chunk are always kept, so it never uses less than about 8 MB with chunks of 10 seconds, and more with longer ones.
 
 Chunks are downloaded one at a time, the most urgent first, so a slow connection isn't shared. A chunk needed now cancels the others. Only a retry runs next to another download.
 

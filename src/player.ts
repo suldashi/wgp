@@ -40,7 +40,7 @@ export type PlayerEvents = {
 };
 
 export type PlayerOptions = {
-  /** About how much memory to use for audio, in millions of bytes. 64 by default. It always needs about 8. */
+  /** About how much memory to use for audio, in millions of bytes. 64 by default. It always needs room for two chunks, about 8 if they are 10 seconds long. */
   memoryMB?: number;
   /** How much to keep on the device, so it doesn't have to be downloaded again. 256 by default. 0 turns it off, and clears it. */
   diskMB?: number;

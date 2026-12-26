@@ -5,8 +5,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Chunk, Manifest } from './manifest.ts';
 
-/** In seconds. Both are whole numbers of samples at every rate in RATES. */
-const CHUNK = 10, OVERLAP = .1;
+/** In seconds. A whole number of samples at every rate in RATES. */
+const OVERLAP = .1;
+/** In seconds. With shorter chunks a jump often lands just before the end of one, and longer ones take too much memory once decoded. */
+const SHORTEST = 5, LONGEST = 60;
 /** ffmpeg would silently change most others, because MP3 doesn't have them. */
 const RATES = [44100, 48000] as const;
 /** Samples per point of the waveform. A chunk has to be a whole number of points at every rate, or the points would drift. */
@@ -110,13 +112,15 @@ function measure(samples: Float32Array, channels: number, channel: number) {
  * Cuts a song into chunks in `dir`. The manifest is written last, so if it's there, so is everything else.
  * With `waveform` it also measures the song, for apps that draw it.
  * `sampleRate` is 48000 by default. The player's `AudioContext` has to be made with the same one.
+ * `chunkSeconds` is how long the chunks are, from 5 to 60, and 10 by default. It is rounded to a whole number of points of the waveform.
  */
 export async function makeChunks(
   source: string, format: string, sourceChannels: number, dir: string,
-  { waveform = false, sampleRate = 48000 }: { waveform?: boolean; sampleRate?: typeof RATES[number] } = {},
+  { waveform = false, sampleRate = 48000, chunkSeconds = 10 }: { waveform?: boolean; sampleRate?: typeof RATES[number]; chunkSeconds?: number } = {},
 ): Promise<Manifest> {
   if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
-  const chunkSamples = sampleRate * CHUNK, overlapSamples = Math.round(sampleRate * OVERLAP);
+  if (!(chunkSeconds >= SHORTEST && chunkSeconds <= LONGEST)) throw new Error(`Chunks have to be ${SHORTEST} to ${LONGEST} seconds long, not ${chunkSeconds}.`);
+  const chunkSamples = Math.round(sampleRate * chunkSeconds / POINT) * POINT, overlapSamples = Math.round(sampleRate * OVERLAP);
   const channels = Math.min(2, sourceChannels), chunks: Promise<Chunk>[] = [];
   // Three lists per channel, in the order the manifest describes.
   const points: Uint8Array[][] = Array.from({ length: channels * 3 }, () => []);

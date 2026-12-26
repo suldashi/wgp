@@ -15,6 +15,11 @@ const manifest: Manifest = {
 /** A second, shorter song, in the folder `b`. */
 const short: Manifest = { ...manifest, totalSamples: 15_000, chunks: chunks(2) };
 
+/** Has chunks of a second, in the folder `tiny`. */
+const tiny: Manifest = { ...manifest, totalSamples: 30_000, chunkSamples: 1000, chunks: chunks(30) };
+/** Has chunks of 30 seconds, in the folder `long`. */
+const long: Manifest = { ...manifest, totalSamples: 90_000, chunkSamples: 30_000, chunks: chunks(3) };
+
 type Started = { song: string; chunk: number; at: number; offset: number; stopped?: number };
 let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[], files: string[];
 
@@ -33,6 +38,8 @@ class FakeContext extends EventTarget {
     decodes.push(data.chunk);
     if (decodeTime) await (decoder = decoder.then(() => new Promise(resolve => setTimeout(resolve, decodeTime))));
     if (damaged.has(data.chunk)) throw new Error('damaged');
+    if (data.song === 'tiny') return { ...data, sampleRate: RATE, length: 1000 + 2 * OVERLAP };
+    if (data.song === 'long') return { ...data, sampleRate: RATE, length: 30_000 + 2 * OVERLAP };
     const start = data.chunk * CHUNK;
     return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP + extra };
   }
@@ -104,7 +111,7 @@ beforeEach(() => {
     const key = held.has(name) ? name : `${song}/${name}`;
     if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
     return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, headers: new Headers(retryAfter ? { 'retry-after': retryAfter } : {}), url: url.href, arrayBuffer: async () => name.endsWith('.json')
-      ? new TextEncoder().encode(JSON.stringify({ ...song === 'b' ? short : manifest, sampleRate: rate })).buffer
+      ? new TextEncoder().encode(JSON.stringify({ ...song === 'b' ? short : song === 'tiny' ? tiny : song === 'long' ? long : manifest, sampleRate: rate })).buffer
       : { song, chunk: parseInt(name), byteLength: cut.has(name) ? 600 : 1000, slice() { return this; } } };
   });
 });
@@ -763,6 +770,32 @@ test('stays within the memory it is given', async () => {
   player.play();
   await pass(111_000);
   assert.deepEqual([player.track, player.position], [2, player.duration], 'and everything still plays');
+});
+
+test('short chunks are lined up just as far ahead, also next to a song with long ones', async () => {
+  const { player, states } = await open(['tiny/manifest.json', 'b/manifest.json']);
+  await pass(3000);
+  player.play();
+  assert.equal(started.length, 21, 'this one and 20 seconds more');
+  await pass(46_000);
+  assert.deepEqual(started.map(s => s.song + s.chunk), [...Array.from({ length: 30 }, (_, n) => `tiny${n}`), 'b0', 'b1']);
+  started.forEach((s, n) => assert.ok(Math.abs(s.at - started[0]!.at - (n < 31 ? n : 40)) < 1e-9, `${s.song}${s.chunk} at ${s.at}`));
+  assert.deepEqual(states, ['playing', 'paused']);
+});
+
+test('with chunks longer than it looks ahead, the next one is still always ready', async () => {
+  for (const memoryMB of [64, 0]) {
+    started = [];
+    const { player, states } = await open('long/manifest.json', { memoryMB });
+    await pass(1000);
+    player.play();
+    await pass(1000);
+    assert.deepEqual(started.map(s => s.chunk), [0, 1]);
+    await pass(30_000);
+    assert.deepEqual(started.map(s => s.chunk), [0, 1, 2]);
+    await pass(60_000);
+    assert.deepEqual(states, ['playing', 'paused'], 'never had to wait');
+  }
 });
 
 test('with hardly any memory it keeps the current chunk and the next', async () => {
