@@ -23,11 +23,27 @@ player.close();
 player.state; player.position; player.duration; player.manifest;
 ```
 
+To play several songs one after the other, give it a list of manifests:
+
+```ts
+const player = await Player.open(['/songs/123/manifest.json', '/songs/456/manifest.json']);
+player.on('track', ({ from, to }) => {}); // the song changed, by itself or because you asked
+
+player.next();
+player.previous();
+player.select(0);
+
+player.track;       // the place of the current song in the list
+player.tracks;      // every song's manifest
+```
+
+There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. There can still be a short gap between songs.
+
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
 
 If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
 
-If the manifest can't be loaded there is no player yet, so `Player.open` rejects instead. One function can handle both:
+If a manifest can't be loaded there is no player yet, so `Player.open` rejects instead. One function can handle both:
 
 ```ts
 const showError = error => {}; // tell the listener
@@ -43,10 +59,10 @@ try {
 ## Try it
 
 ```sh
-npm run demo -- "/path/to/song.mp3"
+npm run demo -- "/path/to/song.mp3" "/path/to/another.mp3"
 ```
 
-This prepares the song in a temporary folder and serves a test page, also to phones on the same Wi-Fi.
+This prepares the songs in a temporary folder and serves a test page, also to phones on the same Wi-Fi.
 
 ## Work on it
 

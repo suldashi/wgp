@@ -9,7 +9,10 @@ const manifest: Manifest = {
   chunks: ['0.mp3', '1.mp3', '2.mp3', '3.mp3', '4.mp3'], waveform: { samplesPerPoint: 256, data: '' },
 };
 
-type Started = { chunk: number; at: number; offset: number; stopped?: number };
+/** A second, shorter song, in the folder `b`. */
+const short: Manifest = { ...manifest, totalSamples: 15_000, chunks: ['0.mp3', '1.mp3'] };
+
+type Started = { song: string; chunk: number; at: number; offset: number; stopped?: number };
 let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[];
 
 class FakeContext {
@@ -18,10 +21,10 @@ class FakeContext {
   get currentTime() { return performance.now() / 1000; }
   async resume() { this.state = 'running'; this.onstatechange?.(); }
   async close() { this.state = 'closed'; }
-  async decodeAudioData(data: { chunk: number }) {
+  async decodeAudioData(data: { song: string; chunk: number }) {
     if (damaged.has(data.chunk)) throw new Error('damaged');
     const start = Math.max(0, data.chunk * CHUNK - OVERLAP);
-    return { chunk: data.chunk, sampleRate: RATE, length: Math.min(TOTAL, (data.chunk + 1) * CHUNK + OVERLAP) - start };
+    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(TOTAL, (data.chunk + 1) * CHUNK + OVERLAP) - start };
   }
   createGain() {
     const none = () => {};
@@ -30,10 +33,10 @@ class FakeContext {
   createBufferSource() {
     let entry: Started;
     return {
-      buffer: null as unknown as { chunk: number }, connect() {}, disconnect() {},
+      buffer: null as unknown as { song: string; chunk: number }, connect() {}, disconnect() {},
       start(at: number, offset: number) { 
         // Counted from the start of the chunk, which is not where its file starts.
-        started.push(entry = { chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - (this.buffer.chunk ? OVERLAP : 0)) / RATE });
+        started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - (this.buffer.chunk ? OVERLAP : 0)) / RATE });
        },
       stop(at: number) { entry.stopped = at; },
     };
@@ -56,16 +59,16 @@ beforeEach(() => {
   mock.method(performance, 'now', () => now);
   Object.assign(globalThis, { AudioContext: FakeContext });
   mock.method(globalThis, 'fetch', async (input: string | URL) => {
-    const url = new URL(input, 'http://x/song/'), name = url.pathname.split('/').at(-1)!;
+    const url = new URL(input, 'http://x/song/'), [song, name] = url.pathname.split('/').slice(-2) as [string, string];
     asked.push(name);
     if (held.has(name)) await new Promise<void>(resolve => held.set(name, resolve));
-    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => manifest, arrayBuffer: async () => ({ chunk: parseInt(name), slice() { return this; } }) };
+    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => song === 'b' ? short : manifest, arrayBuffer: async () => ({ song, chunk: parseInt(name), slice() { return this; } }) };
   });
 });
 afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
 
-async function open() {
-  const player = await Player.open('manifest.json'), states: string[] = [];
+async function open(urls: string | string[] = 'manifest.json') {
+  const player = await Player.open(urls), states: string[] = [];
   player.on('state', ({ to }) => states.push(to));
   return { player, states };
 }
@@ -305,4 +308,85 @@ test('errors go to the callback, or to the console if there is none', async () =
   player.play();
   await pass(100);
   assert.deepEqual([errors.length, logged.callCount()], [1, 2], 'back to the console');
+});
+
+const playlist = ['a/manifest.json', 'b/manifest.json', 'c/manifest.json'];
+
+test('a playlist plays every song in turn, then pauses at the end of the last', async () => {
+  const { player } = await open(playlist), tracks: number[][] = [];
+  player.on('track', ({ from, to }) => tracks.push([from, to]));
+  assert.deepEqual(player.tracks.map(track => track.totalSamples), [45_000, 15_000, 45_000]);
+  await pass(100);
+  player.play();
+  await pass(46_000);
+  assert.equal(player.track, 1);
+  assert.equal(player.duration, 15_000);
+  assert.ok(player.position < 2000, 'positions are within the song');
+  await pass(61_000);
+  assert.deepEqual(started.map(s => s.song + s.chunk), ['a0', 'a1', 'a2', 'a3', 'a4', 'b0', 'b1', 'c0', 'c1', 'c2', 'c3', 'c4']);
+  assert.deepEqual(tracks, [[0, 1], [1, 2]]);
+  assert.equal(player.state, 'paused');
+  assert.equal(player.position, player.duration);
+});
+
+test('one song is a playlist with only that song', async () => {
+  const { player } = await open('b/manifest.json');
+  assert.deepEqual([player.tracks, player.track], [[short], 0]);
+  assert.equal(player.manifest, player.tracks[0]);
+  player.next();
+  player.previous();
+  assert.equal(player.track, 0);
+});
+
+test('changing songs keeps playing, or stays paused, and stops at both ends of the playlist', async () => {
+  const { player } = await open(playlist);
+  await pass(100);
+  player.previous();
+  assert.equal(player.track, 0);
+  player.next();
+  assert.deepEqual([player.track, player.state, player.position], [1, 'paused', 0]);
+  await pass(100);
+  player.play();
+  await pass(5000);
+  const last = started.at(-1)!;
+  player.next();
+  assert.ok(last.stopped !== undefined, 'the old song is silenced');
+  await pass(100);
+  assert.deepEqual([player.track, player.state, started.at(-1)!.song], [2, 'playing', 'c']);
+  player.next();
+  await pass(1000);
+  assert.equal(player.track, 2);
+  assert.ok(player.position > 1000, 'the last song plays on');
+  player.select(2);
+  await pass(25);
+  assert.ok(player.position < 50, 'selecting the current song starts it again');
+  for (const wrong of [-1, 3, .5]) player.select(wrong);
+  assert.equal(player.track, 2);
+});
+
+test('winding or seeking to the end of a song goes on to the next, if it was playing', async () => {
+  const { player } = await open(playlist);
+  await pass(100);
+  player.play();
+  await pass(100);
+  player.seek(player.duration);
+  await pass(100);
+  assert.deepEqual([player.track, player.state], [1, 'playing']);
+  player.wind(100);
+  await pass(1000);
+  assert.deepEqual([player.track, player.position], [1, player.duration], 'not while still winding');
+  player.wind(0);
+  await pass(100);
+  assert.deepEqual([player.track, player.state], [2, 'playing']);
+  player.pause();
+  player.select(0);
+  player.seek(player.duration);
+  await pass(100);
+  assert.deepEqual([player.track, player.state], [0, 'paused']);
+});
+
+test('a playlist needs at least one song, and all their manifests', async () => {
+  await assert.rejects(open([]), /no songs/);
+  absent.add('manifest.json');
+  await assert.rejects(open(playlist), /404 for .*manifest\.json/);
 });

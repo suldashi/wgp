@@ -24,6 +24,10 @@
   <button id="toggle">Play</button>
   <button id="forward">Hold: forward</button>
 </div>
+<div class="row">
+  <button id="previous">Previous song</button>
+  <button id="next">Next song</button>
+</div>
 <div class="row"><button id="join">Play the next join (starts 3 s before it)</button></div>
 <pre id="log"></pre>
 <script type="module">
@@ -34,18 +38,20 @@ const log = text => { $('log').textContent += text + '\n'; };
 addEventListener('error', event => log(`Error: ${event.message}`));
 addEventListener('unhandledrejection', event => log(`Error: ${event.reason}`));
 
-const player = window.player = await Player.open('/song/manifest.json');
-const { chunks, chunkSamples, overlapSamples, totalSamples, sampleRate } = player.manifest;
-$('seek').max = player.duration;
+const player = window.player = await Player.open(await (await fetch('/playlist.json')).json());
 
 player.on('state', ({ from, to }) => {
   log(`${(player.position / 1000).toFixed(2)} s: ${from} → ${to}`);
   $('toggle').textContent = to === 'playing' || to === 'buffering' ? 'Pause' : 'Play';
 });
+player.on('track', ({ from, to }) => log(`Song ${from + 1} → song ${to + 1}`));
 player.on('error', error => log(`Error: ${error}`));
 
 $('toggle').onclick = () => player.state === 'playing' || player.state === 'buffering' ? player.pause() : player.play();
+$('previous').onclick = () => player.previous();
+$('next').onclick = () => player.next();
 $('join').onclick = () => {
+  const { chunkSamples, sampleRate } = player.manifest;
   const length = chunkSamples / sampleRate * 1000, next = Math.ceil((player.position + 3001) / length) * length;
   player.seek(next - 3000);
   player.play();
@@ -60,16 +66,18 @@ $('seek').oninput = () => { dragging = true; player.scrub(Number($('seek').value
 $('seek').onchange = () => { dragging = false; };
 (function show() {
   $('time').textContent = `${(player.position / 1000).toFixed(2)} s`;
-  $('state').textContent = `${player.state}, of ${(player.duration / 1000).toFixed(2)} s`;
+  $('seek').max = player.duration;
+  $('state').textContent = `Song ${player.track + 1} of ${player.tracks.length}, ${player.state}, of ${(player.duration / 1000).toFixed(2)} s`;
   if (!dragging) $('seek').value = player.position;
   requestAnimationFrame(show);
 })();
 
-// Does this browser decode the chunks, to exactly the right length, and how fast?
+// Does this browser decode the first song's chunks, to exactly the right length, and how fast?
+const { chunks, chunkSamples, overlapSamples, totalSamples, sampleRate } = player.tracks[0];
 const context = new AudioContext({ sampleRate });
 for (const n of new Set([0, 1, chunks.length - 1])) {
   if (!chunks[n]) continue;
-  const data = await (await fetch(`/song/${chunks[n]}`)).arrayBuffer(), started = performance.now();
+  const data = await (await fetch(`/song/0/${chunks[n]}`)).arrayBuffer(), started = performance.now();
   try {
     const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples, (n + 1) * chunkSamples + overlapSamples) - Math.max(0, n * chunkSamples - overlapSamples);
     log(`${chunks[n]}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);

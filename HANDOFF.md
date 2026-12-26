@@ -17,10 +17,10 @@ You need Node.js 22.18 or newer, and ffmpeg with libmp3lame on your PATH.
 ```sh
 npm install
 npm test
-npm run demo -- "/path/to/song.mp3"
+npm run demo -- "/path/to/song.mp3" "/path/to/another.mp3"
 ```
 
-The demo prints an address for this computer and one for phones on the same Wi-Fi. Its page has play, hold-to-wind, scrubbing and a button that plays the next join between two chunks. It also reports whether the browser decodes the chunks to exactly the right length.
+The demo prints an address for this computer and one for phones on the same Wi-Fi. Its page has play, next and previous song, hold-to-wind, scrubbing and a button that plays the next join between two chunks. It also reports whether the browser decodes the chunks to exactly the right length.
 
 ## The parts
 
@@ -66,6 +66,12 @@ One bad chunk doesn't hold up the others:
 - **After a 404 or 410**, or when a file fails to decode again after an earlier failure, it stops asking.
 - **When playback reaches a chunk it can't get**, it asks once more. If that fails, the state becomes `failed` and there is an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
 
+### Playlist
+
+`Player.open` takes one manifest address or a list. There is always a playlist: one address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` always uses 48 kHz.
+
+Each song gets its own `Loader`, made when the song becomes the current one. The old song's audio is dropped then. At the end of a song the player goes on to the next, and it pauses at the end of the last.
+
 ### States
 
 `paused`, `playing`, `buffering`, `winding` and `failed`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
@@ -80,7 +86,7 @@ One bad chunk doesn't hold up the others:
 | ffmpeg only on the server | Common browser builds of ffmpeg are GPL, which is a problem in app stores. Keep ffmpeg out of anything shipped to users. A Docker image that contains it also counts as distributing it. |
 | Users install ffmpeg themselves | `ffmpeg-static` was tried and worked, but it is GPL-3.0-or-later and WGP is MIT. Its ffmpeg for Macs with Apple chips is also built with `--enable-nonfree`, so it can't be passed on to others. |
 | Chunks are for listening only | They are lossy, and LAME makes them about 5% quieter. Keep the original upload for any final output. |
-| No playlist yet | Left out for now, to keep it small. |
+| The player holds the playlist | It needs to know what comes next to play songs without a gap later on. The list is fixed once opened, to keep it small. |
 
 The aim is the smallest version that works, so check before adding features or options.
 
@@ -104,6 +110,8 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 ## Known limits
 
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
+- **There is a short gap between songs**, because the next one only starts loading when the last one ends.
+- **Every manifest in a playlist is loaded at once**, waveform included. That is about 750 KB for a stereo song of about 8 minutes.
 - **The whole compressed song stays in memory**, about 1.2 MB per minute. An hour takes about 72 MB.
 - **Opening a song downloads all of it**, even if only a few seconds are played.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.
@@ -119,5 +127,5 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 Ideas that were discussed and left for later:
 
-- **Playlist, next and previous, gapless between songs.** The format is ready for it: every song is 48 kHz with an exact length. `Run` in `output.ts` only knows "play these samples at this time", so the next song's first chunk could be scheduled like any other. A small `queueNext(url)` on the player, with the playlist outside it, was the suggested shape.
+- **Gapless between songs.** The format is ready for it: every song is 48 kHz with an exact length. `Run` in `output.ts` only knows "play these samples at this time", so the next song's first chunk could be scheduled like any other.
 - **Offline use.** The files could be stored with the Cache API. Preparing a song would still need the server.
