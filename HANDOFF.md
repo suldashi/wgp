@@ -115,7 +115,7 @@ One bad chunk doesn't hold up the others:
 - **`Retry-After`** is respected, up to 5 minutes. Until then only a chunk that playback needs is asked for.
 - **After a 404 or 410**, or when a file can't be decoded twice, it stops asking.
 - **When playback reaches a chunk that failed**, it asks again right away, at most once a second. So do `play` and `seek` while buffering, and the browser's `online` event does it for everything, as does showing the tab again.
-- **While playback waits** the state stays `buffering`, and one `console.warn` says why, until it plays again. It only becomes `failed` for a chunk the loader gave up on, with an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
+- **While playback waits** the state stays `buffering`, and one `console.warn` says why, until it plays again. It only becomes `failed` for a chunk the loader gave up on, with an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek`, `next` or removing the song plays on from there.
 
 Manifests are different, because the app is waiting for an answer. They are tried up to 4 times, four at a time, and then `open`, `add` or `setPlaylist` rejects.
 

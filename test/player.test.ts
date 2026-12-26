@@ -249,6 +249,55 @@ test('a chunk that doesn\'t exist fails, and play tries again', async () => {
   assert.ok(player.position >= 42_000 && player.position < 42_200);
 });
 
+test('going somewhere else after a chunk has failed plays on from there', async () => {
+  absent.add('4.mp3');
+  const ways: [(p: Player) => unknown, number, number][] = [
+    [p => p.seek(5000), 0, 5000], [p => p.next(), 1, 0], [p => p.remove(0), 0, 0],
+    [async p => { p.wind(-4); await pass(200); p.wind(0); }, 0, 39_000],
+  ];
+  for (const [go, track, from] of ways) {
+    const { player } = await open(['a/manifest.json', 'b/manifest.json']);
+    player.on('error', () => {});
+    await pass(500);
+    player.seek(39_500);
+    player.play();
+    await pass(1000);
+    assert.equal(player.state, 'failed');
+    await go(player);
+    await pass(100);
+    assert.deepEqual([player.state, player.track], ['playing', track]);
+    assert.ok(player.position >= from && player.position < from + 500, `${player.position}`);
+  }
+  const { player } = await open();
+  player.on('error', () => {});
+  player.seek(42_000);
+  player.play();
+  await pass(100);
+  assert.equal(player.state, 'failed');
+  player.pause();
+  player.seek(5000);
+  assert.equal(player.state, 'paused', 'not after pausing');
+});
+
+test('play goes on with a song that was added after the end', async () => {
+  for (const suspended of [false, true]) {
+    const { player } = await open('b/manifest.json');
+    await pass(300);
+    player.seek(14_900);
+    player.play();
+    await pass(500);
+    assert.deepEqual([player.state, player.position], ['paused', player.duration]);
+    void player.add('a/manifest.json');
+    await pass(500);
+    assert.deepEqual([player.state, player.track], ['paused', 0], 'waits for play');
+    if (suspended) context.stop();
+    player.play();
+    await pass(200);
+    assert.deepEqual([player.state, player.track], ['playing', 1]);
+    assert.ok(player.position < 300);
+  }
+});
+
 test('scrubbing pauses, and always sounds the place where you stop', async () => {
   const { player } = await open();
   await pass(100);

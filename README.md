@@ -200,7 +200,7 @@ if (player.state === 'suspended') tapToPlay.hidden = false; // no event for the 
 
 If an `on` callback of yours throws, the player carries on, and the error shows up as an uncaught one.
 
-If playback needs a part of the song that is missing on the server (404 or 410) or damaged, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
+If playback needs a part of the song that is missing on the server (404 or 410) or damaged, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again. Going somewhere else, with `seek`, `next` or by removing the song, plays on from there.
 
 ### In the background
 

@@ -13,7 +13,7 @@ export type { Manifest };
  * - playing: you can hear the song
  * - buffering: will play as soon as the chunk it needs is there. Without a connection it keeps trying, for as long as it takes.
  * - winding: moving fast in either direction, until `wind(0)`
- * - failed: the chunk it needs is missing on the server, or damaged. `play` tries again.
+ * - failed: the chunk it needs is missing on the server, or damaged. `play` tries again, and going somewhere else plays on from there.
  * - suspended: the `AudioContext` isn't running, so there can be no sound. Once it runs, the player goes on with what it was doing,
  *   or with what it was asked to do since.
  */
@@ -167,14 +167,14 @@ export class Player {
     return () => { this.listeners[event].delete(listener); };
   }
 
-  /** Browsers only allow sound after a click or tap, so call this from one the first time. While buffering, it tries again right away. */
+  /** Browsers only allow sound after a click or tap, so call this from one the first time. While buffering, it tries again right away. At the end of a song it goes on with the next, or starts the last one over. */
   play() {
     this.contextChanged();
     if (this.closed || this.current === 'playing') return;
     if (this.current === 'buffering') return this.loader.need(this.piece());
     if (!this.songs.length) return this.report(new Error('There is nothing to play.'));
     if (this.winding) { this.winding.resume = true; return; }
-    if (this.at >= this.song.totalSamples) this.at = 0;
+    if (this.at >= this.song.totalSamples && this.index === this.songs.length - 1) this.at = 0;
     if (this.current === 'suspended') {
       this.later.play = true;
       return this.unlock();
@@ -379,9 +379,9 @@ export class Player {
     return !this.closed && this.songs.length > 0;
   }
 
-  /** Is it playing, or will it be after buffering, winding or being suspended? */
+  /** Is it playing, or will it be after buffering, winding or being suspended? Or would it be, if a chunk hadn't failed? */
   private wantsToPlay() {
-    return this.current === 'suspended' ? this.later.play : this.winding?.resume ?? (this.current === 'playing' || this.current === 'buffering');
+    return this.current === 'suspended' ? this.later.play : this.winding?.resume ?? ['playing', 'buffering', 'failed'].includes(this.current);
   }
 
   // --- Playlist
