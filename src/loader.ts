@@ -1,3 +1,4 @@
+import type { Disk } from './disk.ts';
 import type { Manifest } from './manifest.ts';
 
 /** How many chunks to keep decoded: the current one, two ahead and one behind. With little memory, only the first MIN_DECODED. */
@@ -9,8 +10,8 @@ const RETRY_AFTER = 2000;
 /** The server says there is no such file, so there is no point in asking again soon. */
 class NoSuchFile extends Error {}
 
-async function get(url: string | URL, signal?: AbortSignal) {
-  const response = await fetch(url, { signal: signal ?? null });
+async function get(url: string | URL, options: RequestInit = {}) {
+  const response = await fetch(url, options);
   if (!response.ok) throw new (response.status === 404 || response.status === 410 ? NoSuchFile : Error)(`${response.status} for ${url}`);
   return response;
 }
@@ -26,9 +27,10 @@ export type Song = Awaited<ReturnType<typeof loadManifest>>;
 
 /**
  * Has chunks ready before they are needed, within a limit on memory. Chunks are numbered through the whole playlist.
- * There are two layers, each with a list of what it wants, the most urgent first:
+ * There are three layers, each with a list of what it wants, the most urgent first:
  * - `near`: decoded, ready to play. Decoded audio is large, so this is only what is around the playhead.
  * - `wanted`: the files as they were downloaded, which are small and quick to decode.
+ * - `stored`: files on disk, if there is one, so they don't have to be downloaded again.
  */
 export class Loader {
   /** A chunk is decoded and ready to play. */
@@ -37,13 +39,17 @@ export class Loader {
   private context: BaseAudioContext;
   /** For each song, the number of its first chunk. */
   readonly first: number[] = [];
-  private chunks: { url: URL; bytes: number; song: number }[] = [];
+  private chunks: { url: URL; bytes: number; sha256: string; song: number }[] = [];
+  private disk: Disk | null;
   private decodedCount: number;
   /** For files, in bytes. What is near is kept even if it doesn't fit. */
   private room: number;
   private center = -1;
   private near: number[] = [];
   private wanted = new Set<number>();
+  private stored: number[] = [];
+  /** Were given to the disk. It may not have kept them, so this stops us from downloading them for it again and again. */
+  private offered = new Set<number>();
   private files = new Map<number, ArrayBuffer>();
   private downloads = new Map<number, AbortController>();
   private decoded = new Map<number, AudioBuffer>();
@@ -57,11 +63,12 @@ export class Loader {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
 
-  constructor(context: BaseAudioContext, songs: Song[], memory: number) {
+  constructor(context: BaseAudioContext, songs: Song[], memory: number, disk: Disk | null) {
     this.context = context;
+    this.disk = disk;
     songs.forEach(({ manifest, base }, song) => {
       this.first.push(this.chunks.length);
-      for (const { file, bytes } of manifest.chunks) this.chunks.push({ url: new URL(file, base), bytes, song });
+      for (const { file, bytes, sha256 } of manifest.chunks) this.chunks.push({ url: new URL(file, base), bytes, sha256, song });
     });
     // Browsers keep decoded audio as 32-bit floats.
     const decoded = Math.max(...songs.map(({ manifest: m }) => (m.chunkSamples + 2 * m.overlapSamples) * m.channels * 4));
@@ -93,6 +100,7 @@ export class Loader {
     for (const request of this.downloads.values()) request.abort();
     this.files.clear();
     this.decoded.clear();
+    this.disk?.close();
   }
 
   /** Decides what each layer wants, now that the playhead is somewhere else. */
@@ -113,6 +121,15 @@ export class Loader {
       room -= chunks[n]!.bytes;
       if (room < 0) break;
       this.wanted.add(n);
+    }
+
+    // The disk has room for more: all of this song, and then all of the next.
+    this.stored = [];
+    room = this.disk?.limit ?? 0;
+    for (const n of new Set([...this.wanted, ...range(center, end), ...range(start, center), ...range(end, first[song + 2] ?? chunks.length)])) {
+      room -= chunks[n]!.bytes;
+      if (room < 0) break;
+      this.stored.push(n);
     }
   }
 
@@ -145,19 +162,29 @@ export class Loader {
     if (this.downloads.size || [...this.failures].some(n => !this.near.includes(n))) return;
     const rest = [...this.wanted].filter(n => !this.files.has(n) && idle(n));
     // Those that failed before come last, so they don't hold up the others.
-    const next = rest.find(n => !this.tried.has(n)) ?? rest[0];
+    const next = rest.find(n => !this.tried.has(n)) ?? rest[0] ?? this.stored.find(n =>
+      !this.files.has(n) && !this.offered.has(n) && !this.disk!.has(this.chunks[n]!.sha256) && idle(n));
     if (next !== undefined) void this.download(next);
   }
 
+  /** From the disk if it's there, and otherwise from the server. */
   private async download(n: number) {
     if (this.downloads.has(n)) return;
-    const request = new AbortController();
+    const request = new AbortController(), { url, sha256 } = this.chunks[n]!;
     this.downloads.set(n, request);
     // False once it was stopped to make way for something else.
     const wanted = () => this.downloads.get(n) === request && !this.closed;
     try {
-      const file = await (await get(this.chunks[n]!.url, request.signal)).arrayBuffer();
+      let file = this.disk?.has(sha256) ? await this.disk.get(sha256) : undefined;
       if (!wanted()) return;
+      if (!file) {
+        // The disk layer does the storing, so the browser shouldn't keep a copy too, which we couldn't limit or clear.
+        const response = await get(url, { signal: request.signal, cache: this.disk ? 'no-store' : 'default' });
+        file = await response.arrayBuffer();
+        if (!wanted()) return;
+        this.offered.add(n);
+        void this.disk?.put(sha256, file);
+      }
       this.files.set(n, file);
       this.tidy();
     } catch (error) {
@@ -183,6 +210,7 @@ export class Loader {
       if (this.closed) return;
       // It may have arrived damaged. If it does so again, the file itself is.
       this.files.delete(n);
+      this.disk?.delete(this.chunks[n]!.sha256);
       return this.failed(n, error, this.tried.has(n));
     }
     this.onload(n);

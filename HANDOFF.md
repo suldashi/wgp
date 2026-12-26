@@ -30,7 +30,8 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 | `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, for any web server |
 | `src/manifest.ts` | both | The manifest type (version 4, the only one the player reads), the only thing the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
-| `src/loader.ts` | browser | Downloads and decodes chunks |
+| `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
+| `src/disk.ts` | browser | Keeps files between visits |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
 | `demo/` | both | The test page and its server |
 
@@ -57,16 +58,25 @@ Three things make the joins inaudible. Keep all three.
 
 ### Loading
 
-`Loader` numbers the chunks through the whole playlist and has two layers. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk:
+`Loader` numbers the chunks through the whole playlist and has three layers. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk:
 
 1. **Decoded audio**, about 3.9 MB per stereo chunk: the current chunk, two ahead and one behind. What is ahead runs on into the next song.
 2. **Compressed files**, about 0.2 MB each: those same chunks, then the first chunk of the next three songs, this one and the previous one, then the rest of this song, from the playhead to the end and then from the start.
+3. **Files on disk**: all of those, then the rest of this song if it didn't fit in memory, and then all of the next song.
 
 There are no endless loops. The layers look again after a tick while playing, a seek, another song, a download or a decode.
 
 `memoryMB` (64 by default) limits both together, approximately. Decoded audio takes its part first, and files get what is left: about 48 MB, or 40 minutes. When that is full, files that are no longer wanted go, the oldest first. The current and next chunk are always kept, so it never uses less than about 8 MB.
 
 A chunk needed now cancels background downloads.
+
+`Disk` uses IndexedDB, and finds files by the hash in the manifest, so a chunk it has is never downloaded again, whatever its address.
+
+- **It never gets in the way.** Without IndexedDB, or if it doesn't answer within a second, the player works without it.
+- **`diskMB`** (256 by default) limits it. The chunks unused for longest go first. Two tabs don't see each other's files until they are opened again, so together they can go over it.
+- **`diskDays`** (14 by default) counts from when a chunk was last stored or read from disk. Old chunks are removed when a player opens.
+- **It checks each file against its hash** before storing it, where the browser allows that: on https and localhost. A stored file that can't be decoded is removed.
+- **Chunks are fetched with `no-store`** while it is on. Otherwise the browser would keep its own copy too, which nobody could limit or clear.
 
 One bad chunk doesn't hold up the others:
 
@@ -94,8 +104,9 @@ Songs follow each other without a gap. `schedule` lines up every chunk that is d
 | ffmpeg only on the server | Common browser builds of ffmpeg are GPL, which is a problem in app stores. Keep ffmpeg out of anything shipped to users. A Docker image that contains it also counts as distributing it. |
 | Users install ffmpeg themselves | `ffmpeg-static` was tried and worked, but it is GPL-3.0-or-later and WGP is MIT. Its ffmpeg for Macs with Apple chips is also built with `--enable-nonfree`, so it can't be passed on to others. |
 | Chunks are for listening only | They are lossy, and LAME makes them about 5% quieter. Keep the original upload for any final output. |
-| A size and SHA-256 for every chunk in the manifest | The size lets the player plan its memory. The hash is for the disk layer that comes next: it will know a chunk it already has, whatever its address. Nothing checks the hash yet. |
+| A size and SHA-256 for every chunk in the manifest | The size lets the player plan its memory. The hash lets the disk layer know a chunk it already has, whatever its address. |
 | Made-up sound around a song | Without it, a sound that went on from one song into the next had a click at the join: a roughness of 0.17, against 0.0003 with it. |
+| IndexedDB, not the Cache API | The Cache API only works on https and localhost, so not when trying the demo on a phone. |
 | Songs are only gapless if the uploads were | The player adds no gap and removes none. It doesn't guess which silence to trim or smooth over a join, because that could change the music. Lossless files keep their exact length. Many MP3, M4A and AAC files have a little silence added by their encoder, and ffmpeg can't always tell. |
 | The player holds the playlist | It needs to know what comes next to play songs without a gap. The list is fixed once opened, to keep it small. |
 
@@ -122,7 +133,8 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 ## Known limits
 
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
-- **Opening a song downloads all of it**, as far as it fits in memory, even if only a few seconds are played.
+- **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
+- **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
 - **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, and `serve.ts` has no test of its own.
@@ -130,11 +142,10 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 ## What to do next
 
-1. **A disk layer** under the two in `Loader`, invisible to the app. It keeps a record of the chunks it has by their hash, so it can skip the server. Its limit is to be an option, 256 MB by default.
-2. **Try it on an Android phone**, and check the silent switch and a phone call on an iPhone.
-3. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
-4. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
+1. **Try it on an Android phone**, and check the silent switch and a phone call on an iPhone.
+2. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
+3. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
 
 Ideas that were discussed and left for later:
 
-- **Offline use.** Mostly a matter of the disk layer keeping whole songs, and manifests too. Preparing a song would still need the server.
+- **Offline use.** The chunks are on disk, but the manifests aren't, and only this song and the next are fetched ahead. Preparing a song would still need the server.

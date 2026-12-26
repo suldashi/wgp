@@ -1,3 +1,4 @@
+import { clearDisk, Disk } from './disk.ts';
 import { Loader, loadManifest, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
 import { playSnippet, Run } from './output.ts';
@@ -31,8 +32,12 @@ export type PlayerEvents = {
 };
 
 export type PlayerOptions = {
-  /** About how much memory to use for audio, in millions of bytes. It always needs about 8. */
+  /** About how much memory to use for audio, in millions of bytes. 64 by default. It always needs about 8. */
   memoryMB?: number;
+  /** How much to keep on the device, so it doesn't have to be downloaded again. 256 by default. 0 turns it off, and clears it. */
+  diskMB?: number;
+  /** How long to keep what isn't used, in days. 14 by default. It is removed when a player is opened after that. */
+  diskDays?: number;
 };
 
 /** START_DELAY gives the browser time to have the first sound ready. In seconds; the others are in milliseconds. */
@@ -63,13 +68,16 @@ export class Player {
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Loads the manifest of one song, or of each song in a playlist. The chunks are expected next to it. */
-  static async open(manifestUrls: string | string[], { memoryMB = 64 }: PlayerOptions = {}) {
+  static async open(manifestUrls: string | string[], { memoryMB = 64, diskMB = 256, diskDays = 14 }: PlayerOptions = {}) {
     const songs = await Promise.all([manifestUrls].flat().map(url => loadManifest(url)));
     if (!songs.length) throw new Error('There are no songs to play.');
-    return new Player(songs, memoryMB * 1e6);
+    return new Player(songs, memoryMB * 1e6, await Disk.openSoon(diskMB * 1e6, diskDays));
   }
 
-  private constructor(songs: Song[], memory: number) {
+  /** Removes every song kept on this device, for example when someone logs out. Close the players first, or they may store more. */
+  static clearDisk() { return clearDisk(); }
+
+  private constructor(songs: Song[], memory: number, disk: Disk | null) {
     this.tracks = songs.map(song => song.manifest);
     const { sampleRate } = this.manifest;
     if (this.tracks.some(track => track.sampleRate !== sampleRate)) throw new Error('The songs don\'t all have the same sample rate.');
@@ -77,7 +85,7 @@ export class Player {
     this.context = new AudioContext({ latencyHint: 'interactive', sampleRate });
     // For example a phone call.
     this.context.onstatechange = () => { if (this.context.state !== 'running') this.pause(); };
-    this.loader = new Loader(this.context, songs, memory);
+    this.loader = new Loader(this.context, songs, memory, disk);
     this.loader.onload = chunk => this.loaded(chunk);
     this.loader.onerror = (chunk, error) => this.missing(chunk, error);
     this.loader.focus(0);

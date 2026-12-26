@@ -39,7 +39,23 @@ player.tracks;      // every song's manifest
 
 There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
 
-The player uses about 64 MB of memory for audio at most. To change that, use `Player.open(songs, { memoryMB: 32 })`. It always needs about 8.
+## Memory and disk
+
+```ts
+await Player.open(songs, {
+  memoryMB: 64,  // about how much memory to use for audio, at least 8
+  diskMB: 256,   // how much to keep on the device, 0 for nothing
+  diskDays: 14,  // how long to keep what isn't played
+});
+
+await Player.clearDisk(); // for example when someone logs out, after closing the player
+```
+
+These are the defaults. The player keeps songs on the device by itself, so they don't have to be downloaded again. It downloads the current song and the next one ahead of time.
+
+Songs that weren't played for `diskDays` are removed the next time a player is opened, because a page can't do anything while it is closed. They can be played by anyone who uses the same browser and can get their manifest, so clear them when that matters.
+
+## States and errors
 
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
 
