@@ -14,7 +14,7 @@ async function get(url: string | URL, signal?: AbortSignal) {
 /** Also returns the manifest's full address, which the chunks are next to. */
 export async function loadManifest(url: string) {
   const response = await get(url), manifest: Manifest = await response.json();
-  if (manifest.version !== 1) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
+  if (manifest.version !== 2) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
   return { manifest, base: response.url };
 }
 

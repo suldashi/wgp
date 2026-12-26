@@ -76,8 +76,13 @@ function measure(samples: Float32Array, channels: number, channel: number) {
   return [low, high, rms].map(list => new Uint8Array(list.buffer));
 }
 
-/** Cuts a song into chunks in `dir`. The manifest is written last, so if it's there, so is everything else. */
-export async function makeChunks(source: string, format: string, sourceChannels: number, dir: string): Promise<Manifest> {
+/**
+ * Cuts a song into chunks in `dir`. The manifest is written last, so if it's there, so is everything else.
+ * With `waveform` it also measures the song, for apps that draw it.
+ */
+export async function makeChunks(
+  source: string, format: string, sourceChannels: number, dir: string, { waveform = false }: { waveform?: boolean } = {},
+): Promise<Manifest> {
   const channels = Math.min(2, sourceChannels), chunks: string[] = [];
   // Three lists per channel, in the order the manifest describes.
   const points: Uint8Array[][] = Array.from({ length: channels * 3 }, () => []);
@@ -98,7 +103,7 @@ export async function makeChunks(source: string, format: string, sourceChannels:
   }
   try {
     for await (const samples of decode(source, format, channels)) {
-      for (let c = 0; c < channels; c++) measure(samples, channels, c).forEach((list, i) => points[c * 3 + i]!.push(list));
+      if (waveform) for (let c = 0; c < channels; c++) measure(samples, channels, c).forEach((list, i) => points[c * 3 + i]!.push(list));
       await write(samples);
       current = samples;
       totalSamples += samples.length / channels;
@@ -112,9 +117,12 @@ export async function makeChunks(source: string, format: string, sourceChannels:
   if (!totalSamples) throw new UnreadableAudio('The file has no sound in it.');
 
   const manifest: Manifest = {
-    version: 1, sampleRate: RATE, channels, totalSamples, chunkSamples: CHUNK_SAMPLES, overlapSamples: OVERLAP_SAMPLES, chunks,
-    waveform: { samplesPerPoint: POINT, data: Buffer.concat(points.flat()).toString('base64') },
+    version: 2, sampleRate: RATE, channels, totalSamples, chunkSamples: CHUNK_SAMPLES, overlapSamples: OVERLAP_SAMPLES, chunks,
   };
+  if (waveform) {
+    manifest.waveform = { samplesPerPoint: POINT, file: 'waveform.bin' };
+    await writeFile(join(dir, manifest.waveform.file), Buffer.concat(points.flat()));
+  }
   await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
   return manifest;
 }

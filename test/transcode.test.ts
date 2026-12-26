@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { openSongFile } from '../src/serve.ts';
 import { makeChunks } from '../src/transcode.ts';
 
 const RATE = 48000;
@@ -21,7 +22,7 @@ test('chunks put back together are the song, with nothing lost or moved', async 
     await writeFile(raw, song);
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '2', '-i', raw, '-c:a', 'pcm_f32le', source]);
 
-    const manifest = await makeChunks(source, 'wav', 2, dir);
+    const manifest = await makeChunks(source, 'wav', 2, dir, { waveform: true }), waveform = manifest.waveform!;
     assert.deepEqual(JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), manifest);
     assert.equal(manifest.totalSamples, total);
     assert.deepEqual(manifest.chunks, ['0.mp3', '1.mp3', '2.mp3']);
@@ -40,13 +41,35 @@ test('chunks put back together are the song, with nothing lost or moved', async 
       if (n) assert.ok(average(start - 240, start + 240) < .005, `the join before ${name} differs by ${average(start - 240, start + 240)}`);
     });
 
-    const points = Math.ceil(total / manifest.waveform.samplesPerPoint);
-    const wave = new Int8Array(Buffer.from(manifest.waveform.data, 'base64'));
+    const points = Math.ceil(total / waveform.samplesPerPoint);
+    const wave = new Int8Array(await readFile(join(dir, waveform.file)));
     assert.equal(wave.length, points * 3 * 2);
     const at = (list: number) => wave[list * points + 1000]!;
     // Lowest, highest and average, left then right. A sample rarely lands exactly on the peak, so allow for that.
     [-63.5, 63.5, 44.9, -31.8, 31.8, 22.5].forEach((expected, list) =>
       assert.ok(Math.abs(at(list) - expected) < 2, `list ${list}: ${at(list)}, not ${expected}`));
+
+    for (const [file, type] of [['manifest.json', 'application/json; charset=utf-8'], ['waveform.bin', 'application/octet-stream'], ['0.mp3', 'audio/mpeg']] as const) {
+      const found = (await openSongFile(dir, file))!, parts: Buffer[] = [];
+      for await (const part of found.stream) parts.push(part);
+      assert.equal(found.headers['content-type'], type);
+      assert.deepEqual(Buffer.concat(parts), await readFile(join(dir, file)));
+    }
+    for (const file of ['song.wav', '../0.mp3', '9.mp3']) assert.equal(await openSongFile(dir, file), null, file);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the waveform is only made when asked for', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wgp-chunks-'));
+  try {
+    const source = join(dir, 'song.wav'), args = ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', source];
+    execFileSync('ffmpeg', args);
+    const manifest = await makeChunks(source, 'wav', 1, dir);
+    assert.ok(!('waveform' in manifest));
+    assert.deepEqual((await readdir(dir)).sort(), ['0.mp3', 'manifest.json', 'song.wav']);
+    assert.equal(await openSongFile(dir, 'waveform.bin'), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

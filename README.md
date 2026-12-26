@@ -2,7 +2,7 @@
 
 Plays songs in the browser from small chunks, so a long song never has to be decoded whole. It has no npm dependencies and knows nothing about the app around it.
 
-- `wgp/transcode` (Node.js, needs ffmpeg with libmp3lame): `makeChunks` cuts a song into MP3 chunks and writes `manifest.json` next to them.
+- `wgp/transcode` (Node.js, needs ffmpeg with libmp3lame): `makeChunks` cuts a song into MP3 chunks and writes `manifest.json` next to them. With `{ waveform: true }` as the last argument it also writes `waveform.bin`, for apps that draw the song.
 - `wgp/serve` (Node.js): `openSongFile` finds one of those files for your web server to send. Checking who may hear the song is up to you.
 - `wgp/manifest`: the type of the manifest, which is all the two sides share.
 

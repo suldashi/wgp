@@ -5,8 +5,8 @@ import { Player } from '../src/player.ts';
 
 const RATE = 1000, CHUNK = 10_000, OVERLAP = 100, TOTAL = 45_000;
 const manifest: Manifest = {
-  version: 1, sampleRate: RATE, channels: 1, totalSamples: TOTAL, chunkSamples: CHUNK, overlapSamples: OVERLAP,
-  chunks: ['0.mp3', '1.mp3', '2.mp3', '3.mp3', '4.mp3'], waveform: { samplesPerPoint: 256, data: '' },
+  version: 2, sampleRate: RATE, channels: 1, totalSamples: TOTAL, chunkSamples: CHUNK, overlapSamples: OVERLAP,
+  chunks: ['0.mp3', '1.mp3', '2.mp3', '3.mp3', '4.mp3'],
 };
 
 /** A second, shorter song, in the folder `b`. */

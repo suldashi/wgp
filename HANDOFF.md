@@ -26,7 +26,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 
 | File | Runs in | Job |
 |---|---|---|
-| `src/transcode.ts` | Node.js | `makeChunks`: song in, chunks and `manifest.json` out |
+| `src/transcode.ts` | Node.js | `makeChunks`: song in, chunks and `manifest.json` out, and `waveform.bin` if asked for |
 | `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, for any web server |
 | `src/manifest.ts` | both | The manifest type, the only thing the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
@@ -40,9 +40,10 @@ The `README.md` shows the player's API. The host app handles everything else: ac
 
 ### Preparing a song
 
-`makeChunks(source, format, sourceChannels, dir)` decodes with ffmpeg to 48 kHz, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
+`makeChunks(source, format, sourceChannels, dir, { waveform })` decodes with ffmpeg to 48 kHz, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
 
 - `format` is ffmpeg's name for the container (`mp3`, `wav`, `flac`, `ogg`, `aac`, `mov`). It is passed explicitly so that ffmpeg can't guess a format that opens other files, such as a playlist. Work it out from the file's content, not its name: the npm package `music-metadata` can do this.
+- `waveform` is off by default. With `true` it also writes `waveform.bin`, and the manifest gets a `waveform` entry that names it.
 - The manifest is written last. If it exists, the song is complete.
 - If preparation fails, the caller removes the folder. `UnreadableAudio` means ffmpeg ran but failed, which is nearly always a bad file.
 
@@ -82,7 +83,7 @@ Each song gets its own `Loader`, made when the song becomes the current one. The
 |---|---|
 | MP3 | An iPhone on iOS 18.3.2 couldn't decode any Ogg file, and WebKit on a Mac cut 128 samples off the start of Ogg Vorbis. MP3 decoded to the exact length, with no shift, on that iPhone and in Chromium, Firefox and WebKit. |
 | Separate files, not one file with byte ranges | They are simpler to serve and cache, and the browser's Cache API refuses partial responses. One file may pay off with thousands of songs in cloud storage. |
-| Waveform inside the manifest | One request gives an editor all it needs to draw the song. |
+| Waveform optional, in its own file | It was almost the whole manifest: 748 of 749 KB for a stereo song of about 8 minutes. The player doesn't use it, so only apps that draw the song ask for it and download it. This is version 2 of the manifest. Version 1 had the waveform inside, and is no longer read. |
 | ffmpeg only on the server | Common browser builds of ffmpeg are GPL, which is a problem in app stores. Keep ffmpeg out of anything shipped to users. A Docker image that contains it also counts as distributing it. |
 | Users install ffmpeg themselves | `ffmpeg-static` was tried and worked, but it is GPL-3.0-or-later and WGP is MIT. Its ffmpeg for Macs with Apple chips is also built with `--enable-nonfree`, so it can't be passed on to others. |
 | Chunks are for listening only | They are lossy, and LAME makes them about 5% quieter. Keep the original upload for any final output. |
@@ -97,7 +98,7 @@ With one stereo song of about 8 minutes, on a Mac:
 | | |
 |---|---|
 | Preparation | 6.5 s |
-| Result | 50 chunks, 9.9 MB, plus a 749 KB manifest |
+| Result | 50 chunks, 9.9 MB, plus a manifest under 1 KB. The optional waveform is 561 KB. |
 | Memory in the player | about 16 MB decoded (calculated) and 10 MB compressed |
 | Jump to a part not yet downloaded, with 400 ms added to each request | 428–455 ms |
 | Jump once everything is downloaded, with the network off | 15–56 ms |
@@ -111,7 +112,6 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
 - **There is a short gap between songs**, because the next one only starts loading when the last one ends.
-- **Every manifest in a playlist is loaded at once**, waveform included. That is about 750 KB for a stereo song of about 8 minutes.
 - **The whole compressed song stays in memory**, about 1.2 MB per minute. An hour takes about 72 MB.
 - **Opening a song downloads all of it**, even if only a few seconds are played.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.
