@@ -139,6 +139,16 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 
 `suspended` goes before all others: it is the state whenever the `AudioContext` isn't running. What to do afterwards is kept in `later`, which calls like `pause` and `seek` change meanwhile. The context tells about changes a little late, so the calls that depend on it look at `context.state` first, through `contextChanged`.
 
+## The browser test
+
+`test/browser/` plays a tone of 440 Hz in Chromium, Firefox and Playwright's WebKit, and looks at every sample that leaves `player.output`. That is disconnected from the speakers, so the test is silent. Keep it that way.
+
+- **A click** is a sharp bend between three samples. Clean sound stays under 0.003 here and the limit is 0.004. Without fades it was 0.07 to 0.14.
+- **Sounds that add up** show in the peak: 0.34 is right, and overlapping snippets gave 0.67.
+- **Joins** are compared with the tone itself, on the exact sample. They differ by 0.0004, and one sample off gives 0.021.
+- **Don't record with an `AudioWorklet`.** Headless Chromium leaves blocks of 128 samples out of it, mostly when sounds start and stop. That looks just like clicks, but another recorder in the same run heard none. So the test uses the old `ScriptProcessorNode`.
+- **One click is unexplained.** Chromium had one of 0.055 once, while decoding was slow. It didn't come back in about 80 more tries of that check. If it does, the message says where it was: right between two blocks it can be the recorder that lost one, and anywhere else it is the player.
+
 ## Decisions, and why
 
 | Decision | Reason |
@@ -194,14 +204,13 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
-- **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, so clicks have to be looked for by hand.
+- **`npm test` uses a fake `AudioContext`.** What you hear is only tested by `npm run test:browser`, which has to be run separately. It doesn't cover Safari itself, phones, hidden tabs or bad connections.
 - **On iPhones**, the silent switch mutes the player. An app can change that for its whole page with `navigator.audioSession`, as the README explains, but this hasn't been tried here. An interruption such as a call should make the player `suspended` until it is over, which has only been tested with the fake `AudioContext`.
 
 ## What to do next
 
 1. **Try it on an Android phone**, and check a phone call and a locked screen on an iPhone.
-2. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
-3. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
+2. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
 
 Ideas that were discussed and left for later:
 
