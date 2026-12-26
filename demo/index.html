@@ -77,11 +77,11 @@ const { chunks, chunkSamples, overlapSamples, totalSamples, sampleRate } = playe
 const context = new AudioContext({ sampleRate });
 for (const n of new Set([0, 1, chunks.length - 1])) {
   if (!chunks[n]) continue;
-  const data = await (await fetch(`/song/0/${chunks[n]}`)).arrayBuffer(), started = performance.now();
+  const data = await (await fetch(`/song/0/${chunks[n].file}`)).arrayBuffer(), started = performance.now();
   try {
     const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples, (n + 1) * chunkSamples + overlapSamples) - Math.max(0, n * chunkSamples - overlapSamples);
-    log(`${chunks[n]}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
-  } catch (error) { log(`${chunks[n]}: CAN'T DECODE. ${error}`); }
+    log(`${chunks[n].file}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
+  } catch (error) { log(`${chunks[n].file}: CAN'T DECODE. ${error}`); }
 }
 await context.close();
 </script>

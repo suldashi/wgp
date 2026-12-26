@@ -1,4 +1,4 @@
-import { Loader, loadManifest } from './loader.ts';
+import { Loader, loadManifest, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
 import { playSnippet, Run } from './output.ts';
 
@@ -30,6 +30,11 @@ export type PlayerEvents = {
   error: unknown;
 };
 
+export type PlayerOptions = {
+  /** About how much memory to use for audio, in millions of bytes. It always needs about 8. */
+  memoryMB?: number;
+};
+
 /** START_DELAY gives the browser time to have the first sound ready. In seconds; the others are in milliseconds. */
 const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
 
@@ -37,8 +42,6 @@ const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
 export class Player {
   /** The playlist. */
   readonly tracks: readonly Manifest[];
-  /** For each track, the address its chunks are next to. */
-  private bases: string[];
   private index = 0;
   private context: AudioContext;
   private loader: Loader;
@@ -57,22 +60,24 @@ export class Player {
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Loads the manifest of one song, or of each song in a playlist. The chunks are expected next to it. */
-  static async open(manifestUrls: string | string[]) {
+  static async open(manifestUrls: string | string[], { memoryMB = 64 }: PlayerOptions = {}) {
     const songs = await Promise.all([manifestUrls].flat().map(url => loadManifest(url)));
     if (!songs.length) throw new Error('There are no songs to play.');
-    return new Player(songs.map(song => song.manifest), songs.map(song => song.base));
+    return new Player(songs, memoryMB * 1e6);
   }
 
-  private constructor(tracks: Manifest[], bases: string[]) {
-    this.tracks = tracks;
-    this.bases = bases;
+  private constructor(songs: Song[], memory: number) {
+    this.tracks = songs.map(song => song.manifest);
     const { sampleRate } = this.manifest;
-    if (tracks.some(track => track.sampleRate !== sampleRate)) throw new Error('The songs don\'t all have the same sample rate.');
+    if (this.tracks.some(track => track.sampleRate !== sampleRate)) throw new Error('The songs don\'t all have the same sample rate.');
     // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
     this.context = new AudioContext({ latencyHint: 'interactive', sampleRate });
     // For example a phone call.
     this.context.onstatechange = () => { if (this.context.state !== 'running') this.pause(); };
-    this.loader = this.load();
+    this.loader = new Loader(this.context, songs, memory);
+    this.loader.onload = chunk => this.loaded(chunk);
+    this.loader.onerror = (chunk, error) => this.missing(chunk, error);
+    this.loader.focus(0);
   }
 
   /** The place of the current song in `tracks`. */
@@ -186,23 +191,10 @@ export class Player {
 
   // --- Playlist
 
-  /** Starts loading the current song. */
-  private load() {
-    const loader = new Loader(this.context, this.manifest.chunks, this.bases[this.index]!);
-    loader.onload = chunk => this.loaded(chunk);
-    loader.onerror = (chunk, error) => this.missing(chunk, error);
-    loader.focus(0);
-    return loader;
-  }
-
   private change(to: number, play: boolean) {
     const from = this.index;
     this.halt();
-    if (to !== from) {
-      this.loader.close();
-      this.index = to;
-      this.loader = this.load();
-    }
+    this.index = to;
     this.move(0);
     if (play) this.start();
     else this.go('paused');
@@ -235,6 +227,9 @@ export class Player {
     return Math.min(this.manifest.chunks.length - 1, Math.floor(sample / this.manifest.chunkSamples));
   }
 
+  /** The number the loader knows a chunk of this song by. */
+  private numberOf(chunk: number) { return this.loader.first[this.index]! + chunk; }
+
   /** The sample a chunk's file begins with, which is a little before the chunk itself. */
   private fileStart(chunk: number) {
     return Math.max(0, chunk * this.manifest.chunkSamples - this.manifest.overlapSamples);
@@ -243,7 +238,7 @@ export class Player {
   private move(ms: number) {
     const { totalSamples, sampleRate } = this.manifest;
     this.at = Math.min(totalSamples, Math.max(0, Math.round(ms * sampleRate / 1000)));
-    this.loader.focus(this.chunkOf(this.at));
+    this.loader.focus(this.numberOf(this.chunkOf(this.at)));
   }
 
   // --- Sound
@@ -260,7 +255,7 @@ export class Player {
   /** Plays from where we are, or waits for the chunk that is needed. */
   private start() {
     if (this.at >= this.manifest.totalSamples) return this.ended();
-    const chunk = this.chunkOf(this.at), rate = this.manifest.sampleRate;
+    const chunk = this.numberOf(this.chunkOf(this.at)), rate = this.manifest.sampleRate;
     this.loader.need(chunk);
     if (!this.loader.get(chunk)) return this.go('buffering');
     // On a whole sample, so every chunk after it is too.
@@ -274,7 +269,7 @@ export class Player {
   private schedule() {
     const run = this.run!, { totalSamples, chunkSamples, sampleRate } = this.manifest;
     while (run.end < totalSamples) {
-      const chunk = this.chunkOf(run.end), buffer = this.loader.get(chunk), first = this.fileStart(chunk);
+      const chunk = this.chunkOf(run.end), buffer = this.loader.get(this.numberOf(chunk)), first = this.fileStart(chunk);
       if (!buffer) return;
       const end = Math.min(totalSamples, (chunk + 1) * chunkSamples);
       run.sound.add(buffer, this.timeOf(run.end), run.end - first, end - first);
@@ -286,7 +281,7 @@ export class Player {
 
   private tick() {
     const { totalSamples } = this.manifest, sample = this.sample();
-    this.loader.focus(this.chunkOf(sample));
+    this.loader.focus(this.numberOf(this.chunkOf(sample)));
     if (this.winding) {
       // At either end there is nothing more to hear.
       if (sample > 0 && sample < totalSamples && performance.now() - this.snippetAt >= WIND_EVERY - TICK / 2) this.playSnippet(sample);
@@ -308,15 +303,16 @@ export class Player {
     this.start();
   }
 
+  /** `chunk` is the loader's number, here and in `missing`. */
   private loaded(chunk: number) {
     if (this.run) this.ranDry() ? this.stall() : this.schedule();
-    else if (this.current === 'buffering' && chunk === this.chunkOf(this.at)) this.start();
+    else if (this.current === 'buffering' && chunk === this.numberOf(this.chunkOf(this.at))) this.start();
     else if (this.snippetDue) this.snippet();
   }
 
   private missing(chunk: number, error: unknown) {
     // Any other chunk is tried again when it's needed.
-    if (this.current !== 'buffering' || chunk !== this.chunkOf(this.at)) return;
+    if (this.current !== 'buffering' || chunk !== this.numberOf(this.chunkOf(this.at))) return;
     this.go('failed');
     if (this.listeners.error.size) this.emit('error', error);
     else console.error('Part of the song could not be loaded:', error);
@@ -331,7 +327,7 @@ export class Player {
   }
 
   private playSnippet(sample: number) {
-    const chunk = this.chunkOf(sample), buffer = this.loader.get(chunk);
+    const chunk = this.chunkOf(sample), buffer = this.loader.get(this.numberOf(chunk));
     if (!buffer) return false;
     const from = Math.round(sample) - this.fileStart(chunk);
     if (from < buffer.length) playSnippet(this.context, buffer, from);

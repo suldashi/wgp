@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,13 +26,17 @@ test('chunks put back together are the song, with nothing lost or moved', async 
     const manifest = await makeChunks(source, 'wav', 2, dir, { waveform: true }), waveform = manifest.waveform!;
     assert.deepEqual(JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), manifest);
     assert.equal(manifest.totalSamples, total);
-    assert.deepEqual(manifest.chunks, ['0.mp3', '1.mp3', '2.mp3']);
+    assert.deepEqual(manifest.chunks.map(chunk => chunk.file), ['0.mp3', '1.mp3', '2.mp3']);
+    for (const { file, bytes, sha256 } of manifest.chunks) {
+      const data = await readFile(join(dir, file));
+      assert.deepEqual([bytes, sha256], [data.length, createHash('sha256').update(data).digest('hex')]);
+    }
 
     // The average difference from the song, once made as loud: the encoder turns everything down by the same 5%.
     // Compression alone gives under 0.003, and one sample off gives 0.02.
     const off = new Float64Array(total);
     const average = (from: number, to: number) => Math.sqrt(off.subarray(from, to).reduce((sum, v) => sum + v, 0) / (to - from));
-    manifest.chunks.forEach((name, n) => {
+    manifest.chunks.forEach(({ file: name }, n) => {
       const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', join(dir, name), '-f', 'f32le', '-'], { maxBuffer: 1e8 });
       const start = n * manifest.chunkSamples, length = Math.min(manifest.chunkSamples, total - start);
       const fileStart = Math.max(0, start - manifest.overlapSamples), skip = start - fileStart;

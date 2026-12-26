@@ -37,7 +37,9 @@ player.track;       // the place of the current song in the list
 player.tracks;      // every song's manifest
 ```
 
-There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. There can still be a short gap between songs.
+There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. There can still be a very short gap between songs.
+
+The player uses about 64 MB of memory for audio at most. To change that, use `Player.open(songs, { memoryMB: 32 })`. It always needs about 8.
 
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
 

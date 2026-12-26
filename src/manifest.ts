@@ -1,6 +1,6 @@
 /** Describes a song that was cut into chunks. The server writes it and the player reads it. */
 export type Manifest = {
-  version: 2;
+  version: 3;
   /** Samples per second, in every chunk. Counts of samples below are per channel. */
   sampleRate: number;
   channels: number;
@@ -12,8 +12,7 @@ export type Manifest = {
    * Compression is least accurate at the edges of a file, so the player leaves those parts out.
    */
   overlapSamples: number;
-  /** File names, next to the manifest. */
-  chunks: string[];
+  chunks: Chunk[];
   /** For drawing the song, if the server was asked for it. The player itself doesn't use it. */
   waveform?: {
     samplesPerPoint: number;
@@ -23,4 +22,13 @@ export type Manifest = {
      */
     file: string;
   };
+};
+
+export type Chunk = {
+  /** File name, next to the manifest. */
+  file: string;
+  /** The size of the file. */
+  bytes: number;
+  /** Of the file, in hex. The same hash is the same audio, whatever its address. */
+  sha256: string;
 };
