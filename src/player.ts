@@ -1,5 +1,5 @@
 import { clearDisk, Disk } from './disk.ts';
-import { Loader, loadSong, type Piece, type Song } from './loader.ts';
+import { type Fetch, Loader, loadSong, type Piece, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
 import { playSnippet, Run } from './output.ts';
 
@@ -40,17 +40,29 @@ export type PlayerOptions = {
   diskMB?: number;
   /** How long to keep what isn't used, in days. 14 by default. It is removed when a player is opened after that. */
   diskDays?: number;
+  /**
+   * An `AudioContext` to play through, for example one the app also uses for other sounds. The player makes its own by default.
+   * It needs the songs' sample rate, 48000 from `makeChunks`, so make it with that. `play` resumes it, but `close` leaves it open.
+   */
+  context?: AudioContext;
+  /** Gets manifests and chunks, for example with extra headers. Pass its options on, because the player uses them to cancel downloads. The browser's own by default. */
+  fetch?: Fetch;
 };
 
 /** START_DELAY gives the browser time to have the first sound ready. In seconds; the others are in milliseconds. */
 const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
 
-function loadSongs(manifestUrls: string | string[]) {
-  return Promise.all([manifestUrls].flat().map(url => loadSong(url)));
+function loadSongs(manifestUrls: string | string[], fetch: Fetch) {
+  return Promise.all([manifestUrls].flat().map(url => loadSong(url, fetch)));
 }
 
 /** Plays songs from their chunks, one after the other. Times are in milliseconds within the current song, and always mean what you are hearing. */
 export class Player {
+  /**
+   * All sound goes through this node, and from there to the speakers. Connect an `AnalyserNode` to it to draw the sound,
+   * or disconnect it and put your own nodes in between. Its `context` is the player's.
+   */
+  readonly output: GainNode;
   /** The playlist. */
   private songs: Song[];
   /** All songs have the same. */
@@ -59,6 +71,9 @@ export class Player {
   private changes: Promise<unknown> = Promise.resolve();
   private index = 0;
   private context: AudioContext;
+  /** Did we make the context, so that it's ours to close? */
+  private ownsContext: boolean;
+  private fetch: Fetch;
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
   private current: State = 'paused';
@@ -78,24 +93,27 @@ export class Player {
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Loads the manifest of one song, or of each song in a playlist, which can be empty. The chunks are expected next to it. */
-  static async open(manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14 }: PlayerOptions = {}) {
-    const songs = await loadSongs(manifestUrls);
-    return new Player(songs, memoryMB * 1e6, await Disk.openSoon(diskMB * 1e6, diskDays));
+  static async open(manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14, context, fetch = globalThis.fetch }: PlayerOptions = {}) {
+    const songs = await loadSongs(manifestUrls, fetch);
+    return new Player(songs, memoryMB * 1e6, await Disk.openSoon(diskMB * 1e6, diskDays), fetch, context);
   }
 
   /** Removes every song kept on this device, for example when someone logs out. Close the players first, or they may store more. */
   static clearDisk() { return clearDisk(); }
 
-  private constructor(songs: Song[], memory: number, disk: Disk | null) {
+  private constructor(songs: Song[], memory: number, disk: Disk | null, fetch: Fetch, context?: AudioContext) {
     this.songs = songs;
+    this.fetch = fetch;
+    this.ownsContext = !context;
     // What `makeChunks` uses.
-    this.sampleRate = this.manifest?.sampleRate ?? 48000;
+    this.sampleRate = context?.sampleRate ?? this.manifest?.sampleRate ?? 48000;
     this.check(songs);
     // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
-    this.context = new AudioContext({ latencyHint: 'interactive', sampleRate: this.sampleRate });
-    // For example a phone call.
-    this.context.onstatechange = () => { if (this.context.state !== 'running') this.pause(); };
-    this.loader = new Loader(this.context, memory, disk);
+    this.context = context ?? new AudioContext({ latencyHint: 'interactive', sampleRate: this.sampleRate });
+    this.output = this.context.createGain();
+    this.output.connect(this.context.destination);
+    this.context.addEventListener('statechange', this.interrupted);
+    this.loader = new Loader(this.context, memory, disk, fetch);
     this.loader.onload = piece => this.loaded(piece);
     this.loader.onerror = (piece, error) => this.missing(piece, error);
     this.loader.update(songs);
@@ -242,9 +260,9 @@ export class Player {
     if (this.closed) return;
     this.pause();
     this.closed = true;
-    this.context.onstatechange = null;
+    this.context.removeEventListener('statechange', this.interrupted);
     this.loader.close();
-    void this.context.close();
+    if (this.ownsContext) void this.context.close();
   }
 
   // --- State
@@ -268,6 +286,9 @@ export class Player {
     else console.error('The player can\'t play:', error);
   }
 
+  /** For example by a phone call. */
+  private interrupted = () => { if (this.context.state !== 'running') this.pause(); };
+
   private unlock() {
     // Rejects only when the player is being closed.
     if (this.context.state !== 'running') this.context.resume().catch(() => {});
@@ -289,11 +310,11 @@ export class Player {
   }
 
   private check(songs: Song[]) {
-    if (songs.some(song => song.manifest.sampleRate !== this.sampleRate)) throw new Error('The songs don\'t all have the same sample rate.');
+    if (songs.some(song => song.manifest.sampleRate !== this.sampleRate)) throw new Error(`Every song needs the sample rate of the player, which is ${this.sampleRate}.`);
   }
 
   private whenLoaded(manifestUrls: string | string[], change: (songs: Song[]) => void) {
-    const loading = loadSongs(manifestUrls);
+    const loading = loadSongs(manifestUrls, this.fetch);
     loading.catch(() => {}); // Reported below, which may be a little later.
     const done = this.changes.then(() => loading).then(songs => {
       if (this.closed) return;
@@ -405,7 +426,7 @@ export class Player {
     if (!this.loader.get(piece)) return this.go('buffering');
     // On a whole sample, so every chunk after it is too.
     const startedAt = Math.ceil((this.context.currentTime + START_DELAY) * rate) / rate;
-    this.run = { sound: new Run(this.context, startedAt), startedAt, end: this.at };
+    this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at };
     this.schedule();
     this.go('playing');
   }
@@ -481,7 +502,7 @@ export class Player {
     const chunk = this.chunkOf(sample), buffer = this.loader.get(this.piece(chunk));
     if (!buffer) return false;
     const from = Math.round(sample) - this.fileStart(chunk);
-    if (from < buffer.length) playSnippet(this.context, buffer, from);
+    if (from < buffer.length) playSnippet(this.output, buffer, from);
     this.snippetAt = performance.now();
     return true;
   }

@@ -7,13 +7,13 @@ export class Run {
   /** With the time each of them starts. */
   private sources = new Map<AudioBufferSourceNode, number>();
 
-  constructor(context: BaseAudioContext, startsAt: number) {
-    this.context = context;
-    this.gain = context.createGain();
+  constructor(output: AudioNode, startsAt: number) {
+    this.context = output.context;
+    this.gain = this.context.createGain();
     this.gain.gain.value = 0;
     this.gain.gain.setValueAtTime(0, startsAt);
     this.gain.gain.linearRampToValueAtTime(1, startsAt + FADE);
-    this.gain.connect(context.destination);
+    this.gain.connect(output);
   }
 
   /** Plays samples `from` to `to` of a buffer at an exact time on the audio clock. */
@@ -50,8 +50,8 @@ export class Run {
 const SNIPPET = .1;
 
 /** A short piece of sound for finding your way by ear. Follows on smoothly from one that started SNIPPET earlier. */
-export function playSnippet(context: BaseAudioContext, buffer: AudioBuffer, from: number) {
-  const now = context.currentTime, run = new Run(context, now);
+export function playSnippet(output: AudioNode, buffer: AudioBuffer, from: number) {
+  const now = output.context.currentTime, run = new Run(output, now);
   run.add(buffer, now, from, Math.min(buffer.length, from + Math.ceil((SNIPPET + FADE) * buffer.sampleRate)));
   run.stop(now + SNIPPET);
 }

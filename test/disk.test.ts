@@ -50,7 +50,7 @@ function load(disk: Disk | null, list: Song[]) {
     decoded.push(name(data)!);
     return {};
   } };
-  const loader = new Loader(context as unknown as BaseAudioContext, 0, disk), pieces = list.flatMap(song => song.pieces);
+  const loader = new Loader(context as unknown as BaseAudioContext, 0, disk, fetch), pieces = list.flatMap(song => song.pieces);
   loader.update(list);
   loader.focus(pieces[0]!);
   return { loader, decoded, pieces };

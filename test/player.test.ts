@@ -17,12 +17,12 @@ const short: Manifest = { ...manifest, totalSamples: 15_000, chunks: chunks(2) }
 type Started = { song: string; chunk: number; at: number; offset: number; stopped?: number };
 let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[], files: string[];
 
-class FakeContext {
-  state = 'suspended'; baseLatency = 0; destination = {}; onstatechange: (() => void) | null = null;
+class FakeContext extends EventTarget {
+  state = 'suspended'; baseLatency = 0; destination = {};
   sampleRate: number;
-  constructor({ sampleRate }: { sampleRate: number }) { context = this; this.sampleRate = sampleRate; }
+  constructor({ sampleRate }: { sampleRate: number }) { super(); context = this; this.sampleRate = sampleRate; }
   get currentTime() { return performance.now() / 1000; }
-  async resume() { this.state = 'running'; this.onstatechange?.(); }
+  async resume() { this.state = 'running'; this.dispatchEvent(new Event('statechange')); }
   async close() { this.state = 'closed'; }
   async decodeAudioData(data: { song: string; chunk: number }) {
     if (damaged.has(data.chunk)) throw new Error('damaged');
@@ -31,12 +31,12 @@ class FakeContext {
   }
   createGain() {
     const none = () => {};
-    return { gain: { value: 1, setValueAtTime: none, linearRampToValueAtTime: none, cancelScheduledValues: none }, connect: none };
+    return { context: this, gain: { value: 1, setValueAtTime: none, linearRampToValueAtTime: none, cancelScheduledValues: none }, connect(to: unknown) { links.push([this, to]); } };
   }
   createBufferSource() {
     let entry: Started;
     return {
-      buffer: null as unknown as { song: string; chunk: number }, connect() {}, disconnect() {},
+      buffer: null as unknown as { song: string; chunk: number }, connect(to: unknown) { links.push([this, to]); }, disconnect() {},
       start(at: number, offset: number) { 
         // Counted from the start of the chunk, which is not where its file starts.
         started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - OVERLAP) / RATE });
@@ -54,12 +54,14 @@ async function pass(ms: number) {
     await new Promise(resolve => setImmediate(resolve));
   }
 }
+/** Every connection between two nodes. */
+let links: [unknown, unknown][] = [];
 let now = 0;
 /** Of every manifest. */
 let rate = RATE;
 
 beforeEach(() => {
-  started = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
+  started = []; links = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
   Object.assign(globalThis, { AudioContext: FakeContext });
@@ -183,12 +185,62 @@ test('an interruption pauses, and nothing happens after closing', async () => {
   player.play();
   await pass(100);
   context.state = 'interrupted';
-  context.onstatechange!();
+  context.dispatchEvent(new Event('statechange'));
   assert.equal(player.state, 'paused');
   player.play();
   player.close();
   player.play(); player.seek(5); player.wind(4); player.scrub(5);
   assert.equal(player.state, 'paused');
+});
+
+test('plays through a context of the app, and leaves it open', async () => {
+  const own = new FakeContext({ sampleRate: RATE }), shared = own as unknown as AudioContext;
+  const { player } = await open('manifest.json', { context: shared });
+  assert.equal(context, own, 'made no other');
+  await pass(100);
+  player.play();
+  await pass(100);
+  assert.deepEqual([player.state, started.length > 0], ['playing', true]);
+  player.close();
+  await pass(100);
+  assert.equal(own.state, 'running');
+  assert.ok(started.every(s => s.stopped !== undefined), 'but silences its own sound');
+  rate = 44100;
+  await assert.rejects(Player.open('manifest.json', { context: shared }), /needs the sample rate/);
+  const empty = await Player.open([], { context: shared });
+  await assert.rejects(empty.add('manifest.json'), /needs the sample rate/);
+});
+
+test('all sound goes through the output, which goes to the speakers', async () => {
+  const { player } = await open(), output: unknown = player.output;
+  await pass(100);
+  player.play();
+  await pass(100);
+  player.wind(4);
+  await pass(300);
+  player.scrub(1000);
+  await pass(100);
+  const to = (node: unknown) => links.filter(([from]) => from === node).map(([, to]) => to);
+  assert.deepEqual(links.filter(([, to]) => to === context.destination).map(([from]) => from === output), [true], 'nothing goes around it');
+  const sources = links.map(([from]) => from).filter(node => 'buffer' in (node as object));
+  assert.equal(sources.length, started.length);
+  for (const source of sources) assert.ok(to(to(source)[0]).includes(output));
+});
+
+test('gets everything with the fetch of the app', async () => {
+  const mine: string[] = [], theirs = globalThis.fetch;
+  // Like the browser's own, it refuses to be called on an object. Like a response an app made, these have no address.
+  const custom = async function (this: unknown, input: string | URL | Request, init?: RequestInit) {
+    assert.equal(this, undefined);
+    mine.push(String(input));
+    return { ...await theirs(input, init), url: '' };
+  };
+  const { player } = await open('http://x/song/manifest.json', { fetch: custom });
+  await pass(100);
+  await player.add('http://x/b/manifest.json');
+  await pass(100);
+  assert.equal(mine.length, asked.length);
+  assert.ok(mine.includes('http://x/song/0.mp3') && mine.includes('http://x/b/0.mp3'));
 });
 
 test('downloads the whole song from the playhead on, but what is needed now goes first', async () => {
@@ -698,7 +750,7 @@ test('a player can be opened without songs, and closed again', async () => {
   await pass(100);
   assert.deepEqual([player.track, player.state], [0, 'playing']);
   rate = 44100;
-  await assert.rejects(player.add('b/manifest.json'), /same sample rate/);
+  await assert.rejects(player.add('b/manifest.json'), /needs the sample rate/);
   assert.equal(player.state, 'playing');
   player.close();
   (await Player.open([])).close();

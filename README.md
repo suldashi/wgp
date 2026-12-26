@@ -70,6 +70,57 @@ These are the defaults. The player keeps songs on the device by itself, so they 
 
 Songs that weren't played for `diskDays` are removed the next time a player is opened, because a page can't do anything while it is closed. They can be played by anyone who uses the same browser and can get their manifest, so clear them when that matters.
 
+## Your own AudioContext and fetch
+
+The player uses the browser's by default. You can pass your own:
+
+```ts
+const context = new AudioContext({ sampleRate: 48000 }); // the rate `makeChunks` uses
+
+await Player.open(songs, {
+  context, // to share one with the app's other sounds
+  fetch: (url, options) => { // for example to send a token
+    const headers = new Headers(options?.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    return fetch(url, { ...options, headers });
+  },
+});
+```
+
+The context needs the songs' sample rate, or `Player.open` rejects. `play` resumes it, and the player pauses when it is suspended. `close` leaves it open, because it's yours.
+
+Pass the `options` on in `fetch`, because the player uses them to cancel downloads. If it returns a response you made yourself, use absolute addresses for the manifests.
+
+## Visualisations and effects
+
+All sound goes through `player.output`, a `GainNode` that is connected to the speakers. Connect an analyser to draw a live waveform or spectrum:
+
+```ts
+const { output } = player, { context } = output;
+
+const analyser = context.createAnalyser();
+output.connect(analyser);
+
+const spectrum = new Uint8Array(analyser.frequencyBinCount);
+analyser.getByteFrequencyData(spectrum);         // the FFT, on every animation frame
+
+const wave = new Float32Array(analyser.fftSize);
+analyser.getFloatTimeDomainData(wave);           // the waveform
+```
+
+To change the sound, put your own nodes between the output and the speakers. You can then listen in before and after them:
+
+```ts
+const effect = context.createBiquadFilter(), before = context.createAnalyser(), after = context.createAnalyser();
+
+output.disconnect();
+output.connect(before);
+output.connect(effect).connect(context.destination);
+effect.connect(after);
+```
+
+`output.gain.value` is the volume. Analysers come after it, so they see the change too.
+
 ## States and errors
 
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.

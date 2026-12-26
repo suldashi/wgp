@@ -10,7 +10,10 @@ const RETRY_AFTER = 2000;
 /** The server says there is no such file, so there is no point in asking again soon. */
 class NoSuchFile extends Error {}
 
-async function get(url: string | URL, options: RequestInit = {}) {
+export type Fetch = typeof globalThis.fetch;
+
+/** `fetch` is passed in, not called on an object, because the browser's own refuses that. */
+async function get(fetch: Fetch, url: string | URL, options: RequestInit = {}) {
   const response = await fetch(url, options);
   if (!response.ok) throw new (response.status === 404 || response.status === 410 ? NoSuchFile : Error)(`${response.status} for ${url}`);
   return response;
@@ -20,11 +23,11 @@ async function get(url: string | URL, options: RequestInit = {}) {
 export type Piece = Chunk & { url: URL };
 export type Song = { manifest: Manifest; pieces: Piece[] };
 
-export async function loadSong(url: string): Promise<Song> {
-  const response = await get(url), manifest: Manifest = await response.json();
+export async function loadSong(url: string, fetch: Fetch): Promise<Song> {
+  const response = await get(fetch, url), manifest: Manifest = await response.json();
   if (manifest.version !== 4) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
-  // The chunks are next to the manifest.
-  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, response.url) })) };
+  // The chunks are next to the manifest. A response that an app made itself has no address.
+  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, response.url || url) })) };
 }
 
 /**
@@ -41,6 +44,7 @@ export class Loader {
   private context: BaseAudioContext;
   private songs: Song[] = [];
   private disk: Disk | null;
+  private fetch: Fetch;
   private memory: number;
   /** The part of it for files. What is near is kept even if it doesn't fit. */
   private room = 0;
@@ -64,10 +68,11 @@ export class Loader {
   private closed = false;
 
   /** `memory` is in bytes. */
-  constructor(context: BaseAudioContext, memory: number, disk: Disk | null) {
+  constructor(context: BaseAudioContext, memory: number, disk: Disk | null, fetch: Fetch) {
     this.context = context;
     this.memory = memory;
     this.disk = disk;
+    this.fetch = fetch;
   }
 
   get(piece: Piece) { return this.decoded.get(piece); }
@@ -191,7 +196,7 @@ export class Loader {
       if (!wanted()) return;
       if (!file) {
         // The disk layer does the storing, so the browser shouldn't keep a copy too, which we couldn't limit or clear.
-        const response = await get(url, { signal: request.signal, cache: this.disk ? 'no-store' : 'default' });
+        const response = await get(this.fetch, url, { signal: request.signal, cache: this.disk ? 'no-store' : 'default' });
         file = await response.arrayBuffer();
         if (!wanted()) return;
         this.offered.add(n);

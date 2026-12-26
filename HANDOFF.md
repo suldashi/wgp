@@ -92,7 +92,7 @@ Songs follow each other without a gap. `schedule` lines up every chunk that is d
 
 `setPlaylist`, `add`, `remove` and `move` change the playlist, and all go through `edit`. It gives the loader the new list, which forgets songs that are gone from memory but not from disk. The next song may already be lined up, 10 to 30 seconds ahead. If it is no longer next, `cut` in `output.ts` takes it back and `schedule` lines up the right one. The current song isn't touched.
 
-The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. The `AudioContext` is made when the player opens, at 48 kHz if there is no song yet, and later songs must match it.
+The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. The `AudioContext` is made when the player opens, at 48 kHz if there is no song yet, unless the app passed its own. Later songs must match its rate.
 
 Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones.
 
@@ -114,6 +114,8 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 | Made-up sound around a song | Without it, a sound that went on from one song into the next had a click at the join: a roughness of 0.17, against 0.0003 with it. |
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost, so not when trying the demo on a phone. |
 | Songs are only gapless if the uploads were | The player adds no gap and removes none. It doesn't guess which silence to trim or smooth over a join, because that could change the music. Lossless files keep their exact length. Many MP3, M4A and AAC files have a little silence added by their encoder, and ffmpeg can't always tell. |
+| Only `context` and `fetch` can be injected | Apps have a reason to: sharing one `AudioContext`, and sending headers. The timers, clocks, IndexedDB and `crypto` are the same everywhere, and `diskMB: 0` turns the disk off. |
+| One `output` node, not separate hooks before and after effects | Apps build their own chain behind it with plain Web Audio, and can tap that anywhere. It can be changed at any time, and the player needs no code for it. |
 | The player holds the playlist | It needs to know what comes next to play songs without a gap. |
 
 The aim is the smallest version that works, so check before adding features or options.
@@ -143,7 +145,6 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Changing the next song in the last instant** before it is heard can click or leave a very short gap, because its sound is already on its way to the speakers.
 - **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
-- **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
 - **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, and `serve.ts` has no test of its own.
 - **On iPhones**, the silent switch hasn't been tested. An interruption such as a call is meant to pause the player, which has only been tested with the fake `AudioContext`.
