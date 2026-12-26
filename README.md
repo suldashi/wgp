@@ -51,6 +51,12 @@ player.on('playlist', () => {}); // `tracks` changed, and maybe `track`
 
 Only `setPlaylist` stops the sound. If you remove the current song, the next one starts, or the one before it if it was the last. If a manifest can't be loaded, `add` and `setPlaylist` reject and the playlist stays as it was.
 
+To keep only what is still to come, remove each song once it has played. In the `track` event, `from` is the place of the song before in `tracks`, or -1 if it is no longer there:
+
+```ts
+player.on('track', ({ from }) => { if (from >= 0) player.remove(from); });
+```
+
 A single address is a playlist of one song. A playlist can also be empty, after `Player.open(context)` without songs, or when you remove the last one. `track` is then -1 and `manifest` is undefined, and `play` gives an error, because there is nothing to play.
 
 `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.

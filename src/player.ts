@@ -31,7 +31,10 @@ const NEXT: Record<State, State[]> = {
 
 export type PlayerEvents = {
   state: { from: State; to: State };
-  /** Another song is the current one. `from` is the place in `tracks` of the one before, `to` of this one, and -1 means none. Not for a song that only moved. */
+  /**
+   * Another song is the current one. `from` is the place in `tracks` of the one before, `to` of this one. Not for a song that only moved.
+   * -1 means none: there was no song before, it is no longer in the playlist, or the playlist is empty.
+   */
   track: { from: number; to: number };
   /** `tracks` changed, and maybe the place of the current song in it. */
   playlist: void;
@@ -218,7 +221,7 @@ export class Player {
       this.goTo(0);
       this.stand();
       this.emit('playlist', undefined);
-      if (from !== this.track || songs.length) this.emit('track', { from, to: this.track });
+      if (from !== this.track || songs.length) this.emit('track', { from: -1, to: this.track });
     });
   }
 
@@ -252,7 +255,7 @@ export class Player {
     if (play && songs.length) this.start();
     else this.stand();
     this.emit('playlist', undefined);
-    this.emit('track', { from, to: this.track });
+    this.emit('track', { from: -1, to: this.track }); // Its old place is another song's now.
   }
 
   /** Moves a song to another place in the playlist. The current song stays the current one. */

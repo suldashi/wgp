@@ -933,7 +933,24 @@ test('removing the current song goes on with the next, or with the one before at
   assert.deepEqual([songsOf(player), player.track, player.state], [[15], 0, 'playing']);
   assert.ok(player.position < 200);
   assert.ok(!states.includes('paused'));
-  assert.deepEqual(tracks, [{ from: 0, to: 0 }, { from: 0, to: 1 }, { from: 1, to: 0 }]);
+  assert.deepEqual(tracks, [{ from: -1, to: 0 }, { from: 0, to: 1 }, { from: -1, to: 0 }]);
+});
+
+test('an app can remove every song once it has played, whatever made it change', async () => {
+  const { player } = await open(['a/manifest.json', 'b/manifest.json', 'c/manifest.json', 'b/manifest.json']);
+  player.on('track', ({ from }) => { if (from >= 0) player.remove(from); });
+  await pass(1000);
+  player.seek(44_000);
+  player.play();
+  await pass(2000); // plays on into the next
+  assert.deepEqual([songsOf(player), player.track, player.state], [[15, 45, 15], 0, 'playing']);
+  player.next();
+  assert.deepEqual([songsOf(player), player.track], [[45, 15], 0]);
+  player.remove(0);
+  assert.deepEqual([songsOf(player), player.track], [[15], 0], 'only the one that was asked for');
+  void player.setPlaylist(['a/manifest.json', 'b/manifest.json']);
+  await pass(100);
+  assert.deepEqual([songsOf(player), player.track], [[45, 15], 0]);
 });
 
 test('a new playlist stops the sound, and forgets the old songs', async () => {
@@ -1021,7 +1038,7 @@ test('the playlist can become empty, and playing it is an error', async () => {
     assert.ok(started.every(s => s.stopped !== undefined), 'silent');
     const nothing = () => assert.deepEqual([player.tracks, player.track, player.manifest, player.duration, player.position, player.state], [[], -1, undefined, 0, 0, 'paused']);
     nothing();
-    assert.deepEqual(tracks, [{ from: 0, to: -1 }]);
+    assert.deepEqual(tracks, [{ from: -1, to: -1 }]);
     files = []; started = [];
     player.play();
     assert.match(String(errors), /nothing to play/);
