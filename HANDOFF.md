@@ -58,13 +58,13 @@ Three things make the joins inaudible. Keep all three.
 
 ### Loading
 
-`Loader` numbers the chunks through the whole playlist and has three layers. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk:
+`Loader` has three layers for the whole playlist. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk or the playlist changes:
 
 1. **Decoded audio**, about 3.9 MB per stereo chunk: the current chunk, two ahead and one behind. What is ahead runs on into the next song.
 2. **Compressed files**, about 0.2 MB each: those same chunks, then the first chunk of the next three songs, this one and the previous one, then the rest of this song, from the playhead to the end and then from the start.
 3. **Files on disk**: all of those, then the rest of this song if it didn't fit in memory, and then all of the next song.
 
-There are no endless loops. The layers look again after a tick while playing, a seek, another song, a download or a decode.
+There are no endless loops. The layers look again after a tick while playing, a seek, another song, a change to the playlist, a download or a decode.
 
 `memoryMB` (64 by default) limits both together, approximately. Decoded audio takes its part first, and files get what is left: about 48 MB, or 40 minutes. When that is full, files that are no longer wanted go, the oldest first. The current and next chunk are always kept, so it never uses less than about 8 MB.
 
@@ -90,6 +90,10 @@ One bad chunk doesn't hold up the others:
 
 Songs follow each other without a gap. `schedule` lines up every chunk that is decoded, on into the next songs. `follow` changes the current song, and fires `track`, once you hear it, up to 50 ms late. If the next song isn't there in time, the player buffers at its start. It pauses at the end of the last song.
 
+`setPlaylist`, `add`, `remove` and `move` change the playlist, and all go through `edit`. It gives the loader the new list, which forgets songs that are gone from memory but not from disk. The next song may already be lined up, 10 to 30 seconds ahead. If it is no longer next, `cut` in `output.ts` takes it back and `schedule` lines up the right one. The current song isn't touched.
+
+Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones.
+
 ### States
 
 `paused`, `playing`, `buffering`, `winding` and `failed`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
@@ -108,7 +112,7 @@ Songs follow each other without a gap. `schedule` lines up every chunk that is d
 | Made-up sound around a song | Without it, a sound that went on from one song into the next had a click at the join: a roughness of 0.17, against 0.0003 with it. |
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost, so not when trying the demo on a phone. |
 | Songs are only gapless if the uploads were | The player adds no gap and removes none. It doesn't guess which silence to trim or smooth over a join, because that could change the music. Lossless files keep their exact length. Many MP3, M4A and AAC files have a little silence added by their encoder, and ffmpeg can't always tell. |
-| The player holds the playlist | It needs to know what comes next to play songs without a gap. The list is fixed once opened, to keep it small. |
+| The player holds the playlist | It needs to know what comes next to play songs without a gap. |
 
 The aim is the smallest version that works, so check before adding features or options.
 
@@ -133,6 +137,8 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 ## Known limits
 
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
+- **Removing the current song isn't gapless.** The next one starts at once if it is decoded, and otherwise after a moment of buffering.
+- **Changing the next song in the last instant** before it is heard can click or leave a very short gap, because its sound is already on its way to the speakers.
 - **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.

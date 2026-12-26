@@ -4,7 +4,8 @@ const FADE = .008;
 export class Run {
   private context: BaseAudioContext;
   private gain: GainNode;
-  private sources = new Set<AudioBufferSourceNode>();
+  /** With the time each of them starts. */
+  private sources = new Map<AudioBufferSourceNode, number>();
 
   constructor(context: BaseAudioContext, startsAt: number) {
     this.context = context;
@@ -23,9 +24,14 @@ export class Run {
     // Without a length it plays to its last sample, which leaves no rounding to go wrong at the join.
     if (to < buffer.length) source.start(at, from / rate, (to - from) / rate);
     else source.start(at, from / rate);
-    this.sources.add(source);
+    this.sources.set(source, at);
     // Lets go of the decoded audio.
     source.onended = () => { source.disconnect(); this.sources.delete(source); };
+  }
+
+  /** Takes back the pieces that start at this time or later. */
+  cut(from: number) {
+    for (const [source, at] of this.sources) if (at >= from) { source.stop(); source.disconnect(); this.sources.delete(source); }
   }
 
   /** Fades out, now or at a later time. */
@@ -37,7 +43,7 @@ export class Run {
       gain.setValueAtTime(level, at);
     } else gain.setValueAtTime(1, at);
     gain.linearRampToValueAtTime(0, at + FADE);
-    for (const source of this.sources) source.stop(at + FADE);
+    for (const source of this.sources.keys()) source.stop(at + FADE);
   }
 }
 

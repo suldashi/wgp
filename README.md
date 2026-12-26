@@ -27,7 +27,7 @@ To play several songs one after the other, give it a list of manifests:
 
 ```ts
 const player = await Player.open(['/songs/123/manifest.json', '/songs/456/manifest.json']);
-player.on('track', ({ from, to }) => {}); // the song changed, by itself or because you asked
+player.on('track', ({ from, to }) => {}); // another song is the current one
 
 player.next();
 player.previous();
@@ -37,7 +37,20 @@ player.track;       // the place of the current song in the list
 player.tracks;      // every song's manifest
 ```
 
-There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
+The playlist can be changed at any time:
+
+```ts
+await player.add('/songs/789/manifest.json'); // at the end, one song or a list
+player.move(2, 0);                            // from one place to another
+player.remove(1);
+await player.setPlaylist([/* manifests */]);  // replaces all of it, and stops
+
+player.on('playlist', () => {}); // `tracks` changed, and maybe `track`
+```
+
+Only `setPlaylist` stops the sound. If you remove the current song, the next one starts, or the one before it if it was the last. If a manifest can't be loaded, `add` and `setPlaylist` reject and the playlist stays as it was.
+
+There is always a playlist: a single address is a playlist of one song, and the only song can't be removed. `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
 
 ## Memory and disk
 

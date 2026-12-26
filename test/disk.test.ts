@@ -39,7 +39,7 @@ async function until(done: () => boolean) {
 function songs(...counts: number[]): Song[] {
   return counts.map((count, n) => {
     const chunks = Array.from({ length: count }, (_, c) => 'abc'[n]! + c).map(id => ({ file: id, bytes: 1000, sha256: hash(id) }));
-    return { base: `http://x/${n}/`, manifest: { version: 4, sampleRate: 1000, channels: 1, totalSamples: count * 10_000, chunkSamples: 10_000, overlapSamples: 100, chunks } };
+    return { pieces: chunks.map(chunk => ({ ...chunk, url: new URL(`http://x/${n}/${chunk.file}`) })), manifest: { version: 4, sampleRate: 1000, channels: 1, totalSamples: count * 10_000, chunkSamples: 10_000, overlapSamples: 100, chunks } };
   });
 }
 
@@ -50,9 +50,10 @@ function load(disk: Disk | null, list: Song[]) {
     decoded.push(name(data)!);
     return {};
   } };
-  const loader = new Loader(context as unknown as BaseAudioContext, list, 0, disk);
-  loader.focus(0);
-  return { loader, decoded };
+  const loader = new Loader(context as unknown as BaseAudioContext, 0, disk), pieces = list.flatMap(song => song.pieces);
+  loader.update(list);
+  loader.focus(pieces[0]!);
+  return { loader, decoded, pieces };
 }
 
 test('keeps files between visits, and only if they are what their hash says', async () => {
@@ -131,10 +132,10 @@ test('a song is downloaded once, along with the next, and then comes from the di
 
   asked = [];
   // The same songs, now at another address.
-  const again = load(await open(), list.map(song => ({ ...song, base: 'http://elsewhere/' })));
+  const again = load(await open(), songs(5, 3, 3).map(song => ({ ...song, pieces: song.pieces.map(piece => ({ ...piece, url: new URL(piece.file, 'http://elsewhere/') })) })));
   for (const chunk of [3, 6]) {
-    again.loader.focus(chunk);
-    await until(() => !!again.loader.get(chunk) && !!again.loader.get(chunk + 1));
+    again.loader.focus(again.pieces[chunk]!);
+    await until(() => !!again.loader.get(again.pieces[chunk]!) && !!again.loader.get(again.pieces[chunk + 1]!));
   }
   await until(() => asked.includes('c2'));
   assert.deepEqual(asked, ['c0', 'c1', 'c2'], 'only what is new');

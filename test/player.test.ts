@@ -40,7 +40,7 @@ class FakeContext {
         // Counted from the start of the chunk, which is not where its file starts.
         started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - OVERLAP) / RATE });
        },
-      stop(at: number) { entry.stopped = at; },
+      stop(at = 0) { entry.stopped = at; },
     };
   }
 }
@@ -501,4 +501,147 @@ test('a next song that is late starts as soon as it is there', async () => {
   assert.deepEqual([player.track, player.state], [1, 'playing']);
   assert.ok(player.position > 800 && player.position < 1000);
   assert.deepEqual(states, ['buffering', 'playing', 'buffering', 'playing']);
+});
+
+/** Which songs are heard, in order, with the second each begins at. What was taken back before it began doesn't count. */
+const heard = () => started.filter(s => s.offset === 0 && s.chunk === 0 && !(s.stopped! < s.at)).map(s => [s.song, Math.round((s.at - started[0]!.at) * 1e6) / 1e6]);
+const songsOf = (player: Player) => player.tracks.map(track => track.totalSamples / 1000);
+
+test('the next song can be changed when it is already lined up, without a gap or a pause', async () => {
+  for (const [change, expected] of [
+    [(p: Player) => p.move(1, 2), [['a', 0], ['c', 45], ['b', 90]]],
+    [(p: Player) => p.remove(1), [['a', 0], ['c', 45]]],
+    [(p: Player) => p.move(2, 0), [['a', 0], ['b', 45]]],
+    [(p: Player) => p.move(0, 1), [['a', 0], ['c', 45]]],
+  ] as const) {
+    started = []; now = 0;
+    const { player, states } = await open(playlist), tracks: unknown[] = [];
+    player.on('track', event => tracks.push(event));
+    await pass(1000);
+    player.play();
+    await pass(44_000);
+    assert.ok(started.some(s => s.song === 'b'), 'b was lined up');
+    const { position } = player;
+    change(player);
+    assert.equal(player.position, position);
+    assert.deepEqual([player.state, tracks.length], ['playing', 0], 'the current song only moved');
+    assert.equal(player.duration, 45_000);
+    await pass(65_000);
+    assert.deepEqual(heard(), expected);
+    assert.ok(!states.includes('buffering'));
+    player.close();
+  }
+});
+
+test('adding a song near the end plays it without a gap, and leaves what was lined up alone', async () => {
+  const { player, states } = await open(['a/manifest.json']);
+  let changed = 0;
+  player.on('playlist', () => changed++);
+  await pass(1000);
+  player.play();
+  await pass(43_000);
+  void player.add('b/manifest.json');
+  await pass(200);
+  void player.add(['c/manifest.json', 'd/manifest.json']);
+  await pass(17_500);
+  assert.deepEqual(songsOf(player), [45, 15, 45, 45]);
+  assert.equal(changed, 2);
+  assert.deepEqual(heard(), [['a', 0], ['b', 45], ['c', 60]]);
+  assert.equal(started.filter(s => s.song === 'b' && s.chunk === 0).length, 1, 'lined up once');
+  assert.deepEqual(states, ['playing']);
+});
+
+test('removing the current song goes on with the next, or with the one before at the end', async () => {
+  const { player, states } = await open(playlist), tracks: unknown[] = [];
+  player.on('track', event => tracks.push(event));
+  await pass(1000);
+  player.play();
+  await pass(5000);
+  player.remove(0);
+  await pass(100);
+  assert.deepEqual([songsOf(player), player.track, player.state], [[15, 45], 0, 'playing']);
+  assert.ok(started.some(s => s.song === 'b' && s.at < now / 1000));
+  player.select(1);
+  await pass(1000);
+  player.remove(1);
+  await pass(100);
+  assert.deepEqual([songsOf(player), player.track, player.state], [[15], 0, 'playing']);
+  assert.ok(player.position < 200);
+  assert.ok(!states.includes('paused'));
+  assert.deepEqual(tracks, [{ from: 0, to: 0 }, { from: 0, to: 1 }, { from: 1, to: 0 }]);
+  assert.throws(() => player.remove(0), /at least one song/);
+  assert.equal(player.state, 'playing');
+});
+
+test('a new playlist stops the sound, and forgets the old songs', async () => {
+  const { player } = await open(playlist);
+  await pass(1000);
+  player.play();
+  await pass(16_000);
+  player.next();
+  await pass(1000);
+  void player.setPlaylist(['d/manifest.json', 'b/manifest.json']);
+  await pass(100);
+  assert.deepEqual([songsOf(player), player.track, player.state, player.position], [[45, 15], 0, 'paused', 0]);
+  assert.ok(started.filter(s => s.at + 10 > now / 1000).every(s => s.stopped !== undefined));
+  files = [];
+  await pass(1000);
+  player.play();
+  await pass(1000);
+  assert.deepEqual([started.at(-1)!.song, player.state], ['d', 'playing']);
+  assert.ok(files.every(file => file[0] === 'd' || file[0] === 'b'));
+});
+
+test('a song whose manifest can\'t be loaded changes nothing, and songs are added in the order you asked', async () => {
+  const { player } = await open(['a/manifest.json']);
+  await pass(1000);
+  player.play();
+  absent.add('manifest.json');
+  await assert.rejects(player.add('b/manifest.json'), /404/);
+  await assert.rejects(player.setPlaylist('b/manifest.json'), /404/);
+  await assert.rejects(player.setPlaylist([]), /no songs/);
+  assert.deepEqual([songsOf(player), player.state], [[45], 'playing']);
+  absent.clear();
+  held.set('b/manifest.json', () => {});
+  const adding = [player.add('b/manifest.json'), player.add('c/manifest.json')];
+  await pass(100);
+  assert.equal(player.tracks.length, 1, 'c waits for b');
+  held.get('b/manifest.json')!();
+  await Promise.all(adding);
+  assert.deepEqual(songsOf(player), [45, 15, 45]);
+  for (const [from, to] of [[0, 3], [-1, 0], [1, 1]] as const) player.move(from, to);
+  player.remove(3);
+  assert.deepEqual(songsOf(player), [45, 15, 45]);
+  const late = player.add('d/manifest.json');
+  player.close();
+  await late;
+  assert.equal(player.tracks.length, 3);
+});
+
+test('playlist changes while paused, winding or buffering leave the current song as it is', async () => {
+  const { player } = await open(playlist);
+  await pass(1000);
+  player.select(1);
+  player.seek(7000);
+  player.move(1, 0);
+  player.remove(2);
+  assert.deepEqual([songsOf(player), player.track, player.state, player.position], [[15, 45], 0, 'paused', 7000]);
+  player.wind(4);
+  await pass(500);
+  player.move(0, 1);
+  assert.deepEqual([player.track, player.state], [1, 'winding']);
+  assert.ok(Math.abs(player.position - 9000) < 1);
+  player.wind(0);
+
+  held.set('e/2.mp3', () => {});
+  void player.setPlaylist(['e/manifest.json', 'b/manifest.json']);
+  await pass(1000);
+  player.seek(22_000);
+  player.play();
+  await pass(100);
+  player.move(0, 1);
+  assert.deepEqual([player.track, player.state, player.position], [1, 'buffering', 22_000]);
+  held.get('e/2.mp3')!();
+  await pass(100);
+  assert.equal(player.state, 'playing');
 });
