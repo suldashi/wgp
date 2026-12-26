@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { openSongFile } from '../src/serve.ts';
-import { makeChunks } from '../src/transcode.ts';
+import { makeChunks, UnreadableAudio } from '../src/transcode.ts';
 
 const RATE = 48000;
 
@@ -117,3 +117,100 @@ test('a sound that goes on from one song into the next has no click where they j
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** Runs `use` with a folder that has `song.wav` in it, 30 seconds long. `script` goes in front of the real ffmpeg, where $* are its arguments. */
+async function withSong(use: (dir: string, source: string) => Promise<void>, script = '') {
+  const dir = await mkdtemp(join(tmpdir(), 'wgp-chunks-')), path = process.env.PATH!;
+  try {
+    const source = join(dir, 'song.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=30', source]);
+    if (script) {
+      const real = execFileSync('which', ['ffmpeg'], { encoding: 'utf8' }).trim();
+      await mkdir(join(dir, 'bin'));
+      await writeFile(join(dir, 'bin/ffmpeg'), `#!/bin/bash\nreal='${real}'\n${script}\nexec "$real" "$@"\n`);
+      await chmod(join(dir, 'bin/ffmpeg'), 0o755);
+      process.env.PATH = join(dir, 'bin') + delimiter + path;
+    }
+    await use(dir, source);
+  } finally {
+    process.env.PATH = path;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [what, script, message] of [
+  ['ffmpeg is stopped while it reads the song', 'if [[ "$*" != *.mp3 ]]; then "$real" "$@" | head -c 3000000; kill -9 $$; fi', /stopped by SIGKILL/],
+  ['ffmpeg is stopped while it writes a chunk', 'if [[ "$*" == *1.mp3 ]]; then head -c 500000 | "$real" "$@"; kill -9 $$; fi', /stopped by SIGKILL/],
+  // The real ffmpeg, which can't write more than 100 KB. It gets the same kind of error from a full disk.
+  ['there is no room for a chunk', 'if [[ "$*" == *1.mp3 ]]; then trap "" XFSZ; ulimit -f 100; fi', /1\.mp3/],
+] as const) test(`no manifest, and the song isn't blamed, when ${what}`, () => withSong(async (dir, source) => {
+  await assert.rejects(makeChunks(source, 'wav', 1, dir), (error: Error) => {
+    assert.ok(!(error instanceof UnreadableAudio));
+    assert.match(error.message, message);
+    return true;
+  });
+  assert.ok(!(await readdir(dir)).some(file => file.startsWith('manifest')));
+}, script));
+
+test('without ffmpeg the song isn\'t blamed', () => withSong(async (dir, source) => {
+  process.env.PATH = join(dir, 'nothing');
+  await assert.rejects(makeChunks(source, 'wav', 1, dir), { code: 'ENOENT' });
+}));
+
+test('a file that isn\'t audio, or has no sound, is unreadable', () => withSong(async (dir, source) => {
+  const text = join(dir, 'text'), silent = join(dir, 'empty.wav');
+  await writeFile(text, 'hello');
+  await writeFile(silent, (await readFile(source)).subarray(0, 78)); // only the header
+  for (const [file, format] of [[text, 'mp3'], [text, 'wav'], [silent, 'wav'], [source, 'flac']] as const) {
+    await assert.rejects(makeChunks(file, format, 1, dir), UnreadableAudio, `${file} as ${format}`);
+  }
+}));
+
+test('a song of a few samples, one with many channels, and a name with a colon', () => withSong(async (dir, source) => {
+  const make = (name: string, ...args: string[]) => {
+    execFileSync('ffmpeg', ['-v', 'error', '-i', source, ...args, `file:${join(dir, name)}`]);
+    return join(dir, name);
+  };
+  for (const samples of [1, 2, 77]) {
+    const manifest = await makeChunks(make(`${samples}.wav`, '-af', `aresample=48000,atrim=end_sample=${samples}`), 'wav', 1, dir);
+    assert.deepEqual([manifest.totalSamples, manifest.chunks.length], [samples, 1]);
+    const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', join(dir, '0.mp3'), '-f', 'f32le', '-']);
+    assert.equal(pcm.length / 4, samples + 2 * manifest.overlapSamples);
+  }
+  assert.equal((await makeChunks(make('six.wav', '-t', '1', '-ac', '6'), 'wav', 6, dir)).channels, 2);
+
+  const here = process.cwd();
+  make('live: one.wav', '-t', '1');
+  process.chdir(dir);
+  try { assert.equal((await makeChunks('live: one.wav', 'wav', 1, '.')).totalSamples, RATE); } finally { process.chdir(here); }
+}));
+
+test('a wrong number of channels is refused', async () => {
+  for (const channels of [0, -1, 1.5, NaN]) await assert.rejects(makeChunks('song.wav', 'wav', channels, '.'), /number of channels/);
+});
+
+test('only the files of a song can be opened', () => withSong(async dir => {
+  const song = join(dir, 'song');
+  await mkdir(song);
+  for (const file of [join(dir, '0.mp3'), join(song, '0.mp3'), join(song, 'original'), join(song, 'manifest.json.part')]) await writeFile(file, 'x');
+  const found = await openSongFile(song, '0.mp3');
+  assert.equal(found?.headers['content-length'], 1);
+  found!.stream.destroy();
+  for (const file of ['', '.', '..', '../0.mp3', '..\\0.mp3', '/0.mp3', './0.mp3', '%2e%2e/0.mp3', '0.mp3/', '0.mp3\n', '0.mp3\0', ' 0.mp3', '0.MP3', '-1.mp3', '0.mp3.mp3', 'original', 'manifest.json.part', '1.mp3']) {
+    assert.equal(await openSongFile(song, file), null, JSON.stringify(file));
+  }
+}));
+
+for (const [what, when] of [['reads the song', '!='], ['writes a chunk', '==']] as const) test(`a signal stops an ffmpeg that hangs while it ${what}`, () => withSong(async (dir, source) => {
+  // Longer than ffmpeg needs to get there.
+  await assert.rejects(makeChunks(source, 'wav', 1, dir, { signal: AbortSignal.timeout(1500) }), { name: 'TimeoutError' });
+  const pid = Number(await readFile(join(dir, 'bin/pid'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'it is still running');
+  assert.ok(!(await readdir(dir)).some(file => file.startsWith('manifest')));
+}, `if [[ "$*" ${when} *${when === '==' ? '1' : ''}.mp3 ]]; then echo $$ > "$(dirname "$0")/pid"; trap "" TERM; exec sleep 20; fi`));
+
+test('a signal that has already gone off, and one that never does', () => withSong(async (dir, source) => {
+  await assert.rejects(makeChunks(source, 'wav', 1, dir, { signal: AbortSignal.abort(new Error('changed my mind')) }), /changed my mind/);
+  assert.deepEqual(await readdir(dir), ['song.wav']);
+  assert.equal((await makeChunks(source, 'wav', 1, dir, { signal: new AbortController().signal })).chunks.length, 3);
+}));

@@ -44,13 +44,14 @@ The `README.md` shows the player's API. The host app handles everything else: ac
 
 ### Preparing a song
 
-`makeChunks(source, format, sourceChannels, dir, { waveform, sampleRate })` decodes with ffmpeg to 48 kHz, or 44.1 kHz if asked for, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
+`makeChunks(source, format, sourceChannels, dir, { waveform, sampleRate, chunkSeconds, signal })` decodes with ffmpeg to 48 kHz, or 44.1 kHz if asked for, in mono or stereo. It writes `0.mp3`, `1.mp3` and so on at 160 kbit/s, encoding four at a time.
 
 - `format` is ffmpeg's name for the container (`mp3`, `wav`, `flac`, `ogg`, `aac`, `mov`). It is passed explicitly so that ffmpeg can't guess a format that opens other files, such as a playlist. Work it out from the file's content, not its name: the npm package `music-metadata` can do this.
 - `chunkSeconds` is 10 by default, and from 5 to 60. It is rounded to a whole number of waveform points, or those would drift. The player takes the length from the manifest.
 - `waveform` is off by default. With `true` it also writes `waveform.bin`, and the manifest gets a `waveform` entry that names it.
-- The manifest is written last. If it exists, the song is complete.
-- If preparation fails, the caller removes the folder. `UnreadableAudio` means ffmpeg ran but failed, which is nearly always a bad file.
+- The manifest is written last, under another name until it is whole. If it exists, the song is complete.
+- If preparation fails, the caller removes the folder. `UnreadableAudio` means ffmpeg couldn't read the file. A full disk, or an ffmpeg that is missing or was stopped, gives another error.
+- **Don't go by ffmpeg's exit code alone.** There is none when it is killed, and with a full disk it is 0 unless `-xerror` is on. Both used to give a manifest for a song that was cut short or had empty chunks.
 
 ### Gapless playback
 
@@ -182,6 +183,8 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 ## Known limits
 
+- **A damaged upload can become a shorter song.** ffmpeg skips what it can't read. A song of 30 s with 10% of the file overwritten or missing came out as about 27 s in most formats, and one cut off at 60% as 18 s, all with exit code 0. A cut-off MP3, Ogg or WAV gives no message either. `makeChunks` doesn't refuse files for the messages, because one with a little damage may still be worth playing.
+- **Preparing has no time limit by itself.** If ffmpeg hangs, so does `makeChunks`, unless the app passes a `signal`.
 - **A server that needs more than 10 seconds to start answering** never gets its files through, because that looks like a stall.
 - **A file on the server that doesn't have the size in the manifest** is tried forever, because it can't be told from one that was cut off.
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
@@ -191,7 +194,7 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
-- **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, and `serve.ts` has no test of its own.
+- **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, so clicks have to be looked for by hand.
 - **On iPhones**, the silent switch mutes the player. An app can change that for its whole page with `navigator.audioSession`, as the README explains, but this hasn't been tried here. An interruption such as a call should make the player `suspended` until it is over, which has only been tested with the fake `AudioContext`.
 
 ## What to do next

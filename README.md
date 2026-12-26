@@ -90,6 +90,19 @@ await makeChunks(source, format, channels, dir, { chunkSeconds: 5 });
 
 The player reads it from the manifest, so there is nothing to set there, and songs in one playlist can differ. Shorter chunks start sooner after a jump to a part that isn't downloaded yet, but take more requests and somewhat more data, because every file has 0.2 seconds extra. To change it for a song you already prepared, prepare it again, at a new address.
 
+## When preparing fails
+
+If `makeChunks` rejects, remove the folder. There is never a manifest for a song that isn't complete.
+
+- **`UnreadableAudio`** means ffmpeg couldn't read the file, so tell the person who uploaded it.
+- **Any other error** isn't about the file: the disk is full, or ffmpeg is missing or was stopped.
+- **A damaged file is not always an error.** ffmpeg skips what it can't read, so the song can come out shorter, often without any sign of it. If you know how long it should be, compare that with `totalSamples / sampleRate` of the manifest.
+- **There is no time limit unless you set one.** ffmpeg could hang on a strange file, or a small file could hold days of silence. With a `signal`, `makeChunks` stops ffmpeg and rejects with the signal's reason, here a `TimeoutError`:
+
+  ```ts
+  await makeChunks(source, format, channels, dir, { signal: AbortSignal.timeout(5 * 60_000) });
+  ```
+
 ## Memory and disk
 
 ```ts
