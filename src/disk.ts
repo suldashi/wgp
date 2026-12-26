@@ -70,6 +70,8 @@ export class Disk {
         return null;
       }
       const db = await connect(), entries: Entry[] = await transact(db, 'readonly', (_, all) => all.getAll()) ?? [];
+      // Stored while the device's clock was ahead. They would stay for good, and new files would go before them.
+      for (const entry of entries) entry.used = Math.min(entry.used, Date.now());
       const disk = new Disk(db, limit, entries);
       disk.remove(entries.filter(entry => entry.used < Date.now() - days * DAY));
       disk.tidy();

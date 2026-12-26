@@ -82,6 +82,19 @@ test('makes room by forgetting what was unused for longest', async () => {
   assert.deepEqual(kept(await open(1000)), ['one'], 'also when the limit is lower next time');
 });
 
+test('files from when the clock was ahead don\'t stay for good', async () => {
+  const start = Date.now(), clock = mock.method(Date, 'now', () => start + 1000 * DAY);
+  const disk = await open(2000);
+  for (const id of ['one', 'two']) await disk.put(hash(id), file(id));
+  disk.close();
+  clock.mock.mockImplementation(() => start);
+  const later = await open(2000);
+  clock.mock.mockImplementation(() => start + 1);
+  await later.put(hash('new'), file('new'));
+  assert.equal(later.has(hash('new')), true);
+  assert.equal(['one', 'two'].filter(id => later.has(hash(id))).length, 1, 'one made room');
+});
+
 test('forgets what wasn\'t used for two weeks', async () => {
   const start = Date.now(), clock = mock.method(Date, 'now', () => start);
   const later = async (days: number) => { clock.mock.mockImplementation(() => start + days * DAY); disks.at(-1)?.close(); return open(); };

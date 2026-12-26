@@ -103,6 +103,7 @@ Chunks are downloaded one at a time, the most urgent first, so a slow connection
 
 - **It never gets in the way.** Without IndexedDB, or if it doesn't answer within a second, the player works without it. A file that can't be read within two seconds is downloaded.
 - **`diskMB`** (256 by default) limits it. The chunks unused for longest go first. Two tabs don't see each other's files until they are opened again, so together they can go over it.
+- **If the browser runs out of room first**, new files aren't kept until old ones expire, and playing goes on as usual. Don't make room by removing old files: Chromium often doesn't give that room back, even seconds later, so each try removed more until nothing was left.
 - **`diskDays`** (14 by default) counts from when a chunk was last stored or read from disk. Old chunks are removed when a player opens.
 - **It checks each file against its hash** before storing it, where the browser allows that: on https and localhost. A stored file that can't be decoded is removed.
 - **Chunks are fetched with `no-store`** while it is on. Otherwise the browser would keep its own copy too, which nobody could limit or clear.
@@ -186,6 +187,7 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
 - **Removing the current song isn't gapless.** The next one starts at once if it is decoded, and otherwise after a moment of buffering.
 - **Changing the next song in the last instant** before it is heard can click or leave a very short gap, because its sound is already on its way to the speakers.
+- **A very long playlist takes a while to open**, because every manifest is loaded first, four at a time. 1000 songs took half a second without network delay, and would take about 25 seconds with 100 ms per request. They also took about 50 MB of memory on top of `memoryMB`.
 - **Opening a song downloads all of it, and the next one too**, as far as there is room, even if only a few seconds are played.
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
@@ -200,4 +202,5 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 Ideas that were discussed and left for later:
 
+- **Playlists with the manifests inside**, so that a long one opens with one request instead of one per song, and one missing manifest doesn't fail all of it. One way: `open`, `add` and `setPlaylist` also take `{ url, manifest }`, where `url` only says where the chunks are. The price is size, about 6 KB per song of 8 minutes, mostly hashes. A simpler solution is still to be found.
 - **Offline use.** The chunks are on disk, but the manifests aren't, and only this song and the next are fetched ahead. Preparing a song would still need the server.
