@@ -1,14 +1,23 @@
 const FADE = .008;
+/**
+ * Every start and stop is planned this far ahead, because `currentTime` may have been played by the time the browser hears of it.
+ * With .01 Firefox still clicks now and then. The same for both, so what stops never sounds together with what starts. In seconds.
+ */
+export const LEAD = .02;
 
 /** Sound that starts and stops as one, however many pieces it is made of. It fades at both ends, so it never clicks. */
 export class Run {
   private context: BaseAudioContext;
   private gain: GainNode;
+  private startsAt: number;
+  /** When it starts to fade out. */
+  private stopsAt = Infinity;
   /** With the time each of them starts. */
   private sources = new Map<AudioBufferSourceNode, number>();
 
   constructor(output: AudioNode, startsAt: number) {
     this.context = output.context;
+    this.startsAt = startsAt;
     this.gain = this.context.createGain();
     this.gain.gain.value = 0;
     this.gain.gain.setValueAtTime(0, startsAt);
@@ -34,14 +43,14 @@ export class Run {
     for (const [source, at] of this.sources) if (at >= from) { source.stop(); source.disconnect(); this.sources.delete(source); }
   }
 
-  /** Fades out, now or at a later time. */
-  stop(at = this.context.currentTime) {
+  /** Fades out, now or at a later time. Can be called again to stop it sooner. */
+  stop(at = this.context.currentTime + LEAD) {
+    if (at >= this.stopsAt) return;
+    this.stopsAt = at;
     const { gain } = this.gain;
-    if (at <= this.context.currentTime) {
-      const level = gain.value;
-      gain.cancelScheduledValues(at);
-      gain.setValueAtTime(level, at);
-    } else gain.setValueAtTime(1, at);
+    gain.cancelScheduledValues(at);
+    // It may still be fading in. Worked out here, because Firefox doesn't say in `gain.value` how far a fade is.
+    gain.linearRampToValueAtTime(Math.min(1, Math.max(0, (at - this.startsAt) / FADE)), at);
     gain.linearRampToValueAtTime(0, at + FADE);
     for (const source of this.sources.keys()) source.stop(at + FADE);
   }
@@ -49,9 +58,11 @@ export class Run {
 
 const SNIPPET = .1;
 
-/** A short piece of sound for finding your way by ear. Follows on smoothly from one that started SNIPPET earlier. */
+/** A short piece of sound for finding your way by ear. Stop the one before, or they add up and get too loud. */
 export function playSnippet(output: AudioNode, buffer: AudioBuffer, from: number) {
-  const now = output.context.currentTime, run = new Run(output, now);
-  run.add(buffer, now, from, Math.min(buffer.length, from + Math.ceil((SNIPPET + FADE) * buffer.sampleRate)));
-  run.stop(now + SNIPPET);
+  const at = output.context.currentTime + LEAD, run = new Run(output, at), to = Math.min(buffer.length, from + Math.ceil((SNIPPET + FADE) * buffer.sampleRate));
+  run.add(buffer, at, from, to);
+  // Has faded out by the end of the buffer, if that comes sooner.
+  run.stop(at + Math.max(0, (to - from) / buffer.sampleRate - FADE));
+  return run;
 }

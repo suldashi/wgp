@@ -16,7 +16,7 @@ player.on('error', error => {}); // without this, errors go to console.error
 
 player.play();      // call it from a click or tap the first time, or browsers won't allow sound
 player.pause();
-player.seek(ms);
+player.seek(ms);   // keeps playing if it was playing
 player.wind(4);     // fast forward while held, -4 for reverse, 0 to let go
 player.scrub(ms);   // move there and hear a sliver of it
 player.close();

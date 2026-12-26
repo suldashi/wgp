@@ -222,7 +222,10 @@ export class Loader {
     if (this.closed) return;
     const idle = (n: Piece) => !this.failures.has(n) && !this.gone.has(n);
     const todo = this.near.filter(n => !this.decoded.has(n) && !this.decoding.has(n) && idle(n));
-    for (const n of todo) if (this.files.has(n)) void this.decode(n);
+    // One at a time, the most urgent first. Decoding can't be cancelled, so after dragging through a song
+    // the chunk where you stop would have to wait for all those you passed.
+    const ready = this.decoding.size ? undefined : todo.find(n => this.files.has(n));
+    if (ready) void this.decode(ready);
     // While the server wants to be left alone, only what is needed now is worth asking for.
     const held = performance.now() < this.holdUntil;
     // One at a time, the most urgent first.
@@ -289,7 +292,8 @@ export class Loader {
       // Decoding uses up what it is given, so it gets a copy.
       const buffer = await this.context.decodeAudioData(this.files.get(n)!.slice(0));
       this.decoding.delete(n);
-      if (this.closed || !this.near.includes(n)) return;
+      if (this.closed) return;
+      if (!this.near.includes(n)) return this.work();
       this.decoded.set(n, buffer);
       for (const list of [this.tried, this.damaged, this.suspect]) list.delete(n);
     } catch (error) {
@@ -303,6 +307,7 @@ export class Loader {
       this.suspect.add(n);
       return this.failed(n, error, again);
     }
+    this.work();
     this.onload(n);
   }
 

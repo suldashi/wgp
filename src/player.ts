@@ -4,7 +4,7 @@ import { clearDisk, Disk } from './disk.ts';
 import { Loader, loadSongs, type Piece, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
 import type { Fetch } from './net.ts';
-import { playSnippet, Run } from './output.ts';
+import { LEAD, playSnippet, Run } from './output.ts';
 
 export type { Manifest };
 
@@ -50,8 +50,8 @@ export type PlayerOptions = {
   fetch?: Fetch;
 };
 
-/** START_DELAY gives the browser time to have the first sound ready. In seconds; the others are in milliseconds. */
-const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
+/** In milliseconds. */
+const TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
 
 /**
  * Samples of silence that LAME puts at the start of every file, at any rate. The file says so, and most browsers leave them out.
@@ -98,6 +98,8 @@ export class Player {
    */
   private run: { sound: Run; startedAt: number; end: number } | null = null;
   private winding: { rate: number; since: number; resume: boolean } | null = null;
+  /** The last one, which may still sound. */
+  private lastSnippet: Run | undefined;
   private snippetAt = -Infinity;
   /** Scrubbed to a place that hasn't been heard yet, because it's still loading, the last snippet was too recent or the context isn't running. */
   private snippetDue = false;
@@ -182,10 +184,10 @@ export class Player {
     this.stand();
   }
 
-  /** Keeps playing if it was playing. */
+  /** Keeps playing if it was playing, also before winding, which this ends. */
   seek(ms: number) {
     if (!this.canMove() || isNaN(ms)) return;
-    const resume = !this.winding && !this.later.rate && this.wantsToPlay();
+    const resume = this.wantsToPlay();
     this.halt();
     this.goTo(ms);
     if (resume) this.start();
@@ -508,8 +510,9 @@ export class Player {
     const piece = this.piece(), rate = this.song.sampleRate;
     this.loader.need(piece);
     if (!this.loader.get(piece)) return this.go('buffering');
+    this.lastSnippet?.stop();
     // On a whole sample, so every chunk after it is too.
-    const startedAt = Math.ceil((this.context.currentTime + START_DELAY) * rate) / rate;
+    const startedAt = Math.ceil((this.context.currentTime + LEAD) * rate) / rate;
     this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at };
     this.schedule();
     this.warned = false;
@@ -603,7 +606,8 @@ export class Player {
     const chunk = this.chunkOf(sample), buffer = this.loader.get(this.piece(chunk));
     if (!buffer) return false;
     const from = Math.round(sample) - this.bufferStart(buffer, chunk);
-    if (from < buffer.length) playSnippet(this.output, buffer, from);
+    this.lastSnippet?.stop();
+    if (from < buffer.length) this.lastSnippet = playSnippet(this.output, buffer, from);
     this.snippetAt = performance.now();
     return true;
   }

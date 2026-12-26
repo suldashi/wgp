@@ -69,6 +69,15 @@ Measured over 6 s, the spread of `position` went from 13 to 0.4 ms in Chrome, 10
 
 Scheduling sound uses `currentTime` itself, which is exact for that.
 
+### Stopping, seeking and scrubbing
+
+- **Every start and stop is planned 20 ms ahead** (`LEAD` in `output.ts`), and fades over 8 ms. The two have to be equal, or old and new sound add up during a seek.
+- **Don't read `gain.value` to find out how far a fade is.** Firefox leaves automation out of it, so nearly every pause and seek clicked. `Run` works it out from the times instead.
+- **A new snippet stops the one before.** They used to overlap while scrubbing, which doubled the volume.
+- **Chunks are decoded one at a time**, the most urgent first. Decoding can't be cancelled, so dragging across a song used to queue dozens of chunks ahead of the one where you stopped.
+
+In recordings of a steady tone in Chromium, Firefox and Playwright's WebKit, pausing, seeking, scrubbing and winding no longer click.
+
 ### In a hidden tab
 
 Browsers let timers go off only once a second in a hidden tab, and Chrome only once a minute after a while if there is nothing to hear, for example at volume 0. Only 20 to 30 seconds of sound are lined up, so the song had gaps. `Beat` plays a silent sound of a second again and again, and its `ended` event, which isn't held back, does what the 50 ms timer does. It also sets off the timeouts made with `after` that are overdue, so stalls and retries are in time too. It only runs while playing, buffering or winding.

@@ -30,6 +30,8 @@ class FakeContext extends EventTarget {
   block() { const resume = this.resume.bind(this); this.resume = async () => {}; this.stop(); return () => { this.resume = resume; }; }
   async close() { this.state = 'closed'; this.dispatchEvent(new Event('statechange')); }
   async decodeAudioData(data: { song: string; chunk: number }) {
+    decodes.push(data.chunk);
+    if (decodeTime) await (decoder = decoder.then(() => new Promise(resolve => setTimeout(resolve, decodeTime))));
     if (damaged.has(data.chunk)) throw new Error('damaged');
     const start = data.chunk * CHUNK;
     return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP + extra };
@@ -65,6 +67,10 @@ async function pass(ms: number) {
     await new Promise(resolve => setImmediate(resolve));
   }
 }
+/** How long decoding takes. Like most browsers, it does one at a time, in the order they were asked for. */
+let decodeTime = 0, decoder: Promise<void> = Promise.resolve();
+/** Every chunk that was decoded. */
+let decodes: number[] = [];
 /** Samples that the browser should have left out of every decoded chunk. */
 let extra = 0;
 /** Files that arrive cut off. */
@@ -84,7 +90,7 @@ let now = 0;
 let rate = RATE;
 
 beforeEach(() => {
-  asleep = false; beats = [];
+  asleep = false; beats = []; decodeTime = 0; decoder = Promise.resolve(); decodes = [];
   started = []; links = []; extra = 0; cut = new Set(); retryAfter = ''; askedAt = []; caches = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
@@ -168,6 +174,34 @@ test('seeking keeps playing, or stays paused', async () => {
   await pass(100);
   assert.equal(player.state, 'playing');
   assert.deepEqual([started.at(-1)!.chunk, started.at(-1)!.offset], [4, 1]);
+});
+
+test('seeking while winding ends that, and keeps playing if it was playing before', async () => {
+  const { player } = await open();
+  await pass(100);
+  player.play();
+  player.wind(4);
+  player.seek(5000);
+  assert.deepEqual([player.state, player.position], ['playing', 5000]);
+  player.wind(0); // letting go of the button
+  assert.equal(player.state, 'playing');
+  player.pause();
+  player.wind(4);
+  player.seek(5000);
+  assert.equal(player.state, 'paused');
+});
+
+test('after dragging through the song, where you stop doesn\'t wait for all you passed', async () => {
+  const { player } = await open();
+  await pass(1000);
+  decodeTime = 300;
+  decodes = [];
+  for (const ms of [40_000, 0, 20_000, 40_000, 0, 20_000, 40_000, 0]) { player.scrub(ms); await pass(25); }
+  player.seek(42_000);
+  player.play();
+  await pass(650); // what was being decoded, and then this
+  assert.equal(player.state, 'playing');
+  assert.ok(decodes.length <= 3, `${decodes}`);
 });
 
 test('winding moves fast with sound, then goes back to what it was doing', async () => {
