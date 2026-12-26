@@ -109,7 +109,9 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 
 ### States
 
-`paused`, `playing`, `buffering`, `winding` and `failed`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
+`paused`, `playing`, `buffering`, `winding`, `failed` and `suspended`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
+
+`suspended` goes before all others: it is the state whenever the `AudioContext` isn't running. What to do afterwards is kept in `later`, which calls like `pause` and `seek` change meanwhile. The context tells about changes a little late, so the calls that depend on it look at `context.state` first, through `contextChanged`.
 
 ## Decisions, and why
 
@@ -160,11 +162,11 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
 - **Tests use a fake `AudioContext`.** Nothing here tests a real browser automatically, and `serve.ts` has no test of its own.
-- **On iPhones**, the silent switch hasn't been tested. An interruption such as a call is meant to pause the player, which has only been tested with the fake `AudioContext`.
+- **On iPhones**, the silent switch mutes the player. An app can change that for its whole page with `navigator.audioSession`, as the README explains, but this hasn't been tried here. An interruption such as a call should make the player `suspended` until it is over, which has only been tested with the fake `AudioContext`.
 
 ## What to do next
 
-1. **Try it on an Android phone**, and check the silent switch and a phone call on an iPhone.
+1. **Try it on an Android phone**, and check a phone call and a locked screen on an iPhone.
 2. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
 3. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
 

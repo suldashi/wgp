@@ -12,16 +12,19 @@ export type { Manifest };
  * - buffering: will play as soon as the chunk it needs is there
  * - winding: moving fast in either direction, until `wind(0)`
  * - failed: the chunk it needs couldn't be loaded. `play` tries again.
+ * - suspended: the `AudioContext` isn't running, so there can be no sound. Once it runs, the player goes on with what it was doing,
+ *   or with what it was asked to do since.
  */
-export type State = 'paused' | 'playing' | 'buffering' | 'winding' | 'failed';
+export type State = 'paused' | 'playing' | 'buffering' | 'winding' | 'failed' | 'suspended';
 
 /** Where each state can go. Anything else is a bug in the player. */
 const NEXT: Record<State, State[]> = {
-  paused: ['playing', 'buffering', 'winding'],
-  playing: ['paused', 'buffering', 'winding'],
-  buffering: ['paused', 'playing', 'winding', 'failed'],
-  winding: ['paused', 'playing', 'buffering'],
-  failed: ['paused', 'playing', 'buffering', 'winding'],
+  paused: ['playing', 'buffering', 'winding', 'suspended'],
+  playing: ['paused', 'buffering', 'winding', 'suspended'],
+  buffering: ['paused', 'playing', 'winding', 'failed', 'suspended'],
+  winding: ['paused', 'playing', 'buffering', 'suspended'],
+  failed: ['paused', 'playing', 'buffering', 'winding', 'suspended'],
+  suspended: ['paused', 'playing', 'buffering', 'winding'],
 };
 
 export type PlayerEvents = {
@@ -79,6 +82,8 @@ export class Player {
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
   private current: State = 'paused';
+  /** What to go on with after `suspended`. A `rate` of 0 means it won't be winding. */
+  private later = { play: false, rate: 0 };
   private closed = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   /** The sample we're at, or where the current run or wind began. Below 0 if the run began in an earlier song. */
@@ -126,6 +131,7 @@ export class Player {
     this.check(songs);
     this.output = this.context.createGain();
     this.output.connect(this.context.destination);
+    if (context.state !== 'running') this.current = 'suspended';
     this.context.addEventListener('statechange', this.contextChanged);
     this.loader = new Loader(this.context, memory, disk, fetch);
     this.loader.onload = piece => this.loaded(piece);
@@ -152,40 +158,46 @@ export class Player {
 
   /** Browsers only allow sound after a click or tap, so call this from one the first time. */
   play() {
+    this.contextChanged();
     if (this.closed || this.current === 'playing' || this.current === 'buffering') return;
     if (!this.songs.length) return this.report(new Error('There is nothing to play.'));
-    this.unlock();
     if (this.winding) { this.winding.resume = true; return; }
     if (this.at >= this.song.totalSamples) this.at = 0;
+    if (this.current === 'suspended') {
+      this.later.play = true;
+      return this.unlock();
+    }
     this.start();
   }
 
   pause() {
     this.halt();
-    this.go('paused');
+    this.stand();
   }
 
   /** Keeps playing if it was playing. */
   seek(ms: number) {
-    if (this.closed || !this.songs.length) return;
-    const resume = this.current === 'playing' || this.current === 'buffering';
+    if (!this.canMove() || isNaN(ms)) return;
+    const resume = !this.winding && !this.later.rate && this.wantsToPlay();
     this.halt();
     this.goTo(ms);
     if (resume) this.start();
-    else this.go('paused');
+    else this.stand();
   }
 
   /** Goes to the start of a song in the playlist. Keeps playing if it was playing. */
   select(track: number) {
+    this.contextChanged();
+    this.follow();
     if (this.closed || !(track in this.songs)) return;
     this.change(track, this.wantsToPlay());
   }
 
   /** Does nothing at the last song. */
-  next() { this.select(this.index + 1); }
+  next() { this.follow(); this.select(this.index + 1); }
 
   /** Does nothing at the first song. */
-  previous() { this.select(this.index - 1); }
+  previous() { this.follow(); this.select(this.index - 1); }
 
   /** Replaces the whole playlist, and stops. If a manifest can't be loaded, it rejects and nothing changes. */
   setPlaylist(manifestUrls: string | string[]) {
@@ -195,7 +207,7 @@ export class Player {
       this.index = 0;
       this.edit(songs);
       this.goTo(0);
-      this.go('paused');
+      this.stand();
       this.emit('playlist', undefined);
       if (from !== this.track || songs.length) this.emit('track', { from, to: this.track });
     });
@@ -215,8 +227,9 @@ export class Player {
 
   /** If it's the current song, goes on with the next one, or with the one before if it was the last. Stops if no song is left. */
   remove(track: number) {
-    if (this.closed || !(track in this.songs)) return;
+    this.contextChanged();
     this.follow();
+    if (this.closed || !(track in this.songs)) return;
     const songs = this.songs.filter((_, n) => n !== track), from = this.index;
     if (track !== from) {
       this.edit(songs);
@@ -228,15 +241,15 @@ export class Player {
     this.edit(songs);
     this.goTo(0);
     if (play && songs.length) this.start();
-    else this.go('paused');
+    else this.stand();
     this.emit('playlist', undefined);
     this.emit('track', { from, to: this.track });
   }
 
   /** Moves a song to another place in the playlist. The current song stays the current one. */
   move(from: number, to: number) {
-    if (this.closed || from === to || !(from in this.songs) || !(to in this.songs)) return;
     this.follow();
+    if (this.closed || from === to || !(from in this.songs) || !(to in this.songs)) return;
     const songs = [...this.songs];
     songs.splice(to, 0, ...songs.splice(from, 1));
     this.edit(songs);
@@ -245,28 +258,30 @@ export class Player {
 
   /** Moves through the song at `rate` times normal speed, backwards if negative, with sound. 0 goes back to what it was doing. */
   wind(rate: number) {
-    if (this.closed || !this.songs.length) return;
+    if (!this.canMove() || !isFinite(rate)) return;
+    if (this.current === 'suspended') {
+      this.later.rate = rate;
+      if (rate) this.unlock();
+      return;
+    }
     const resume = this.wantsToPlay();
     if (!rate) {
       if (!this.winding) return;
       this.halt();
-      return resume ? this.start() : this.go('paused');
+      return resume ? this.start() : this.stand();
     }
-    this.unlock();
     this.halt();
-    this.winding = { rate, since: performance.now(), resume };
-    this.go('winding');
-    this.tick();
+    this.startWinding(rate, resume);
   }
 
   /** Pauses, moves there and plays a sliver of sound, so dragging lets you hear the song go by. */
   scrub(ms: number) {
-    if (this.closed || !this.songs.length) return;
-    this.unlock();
+    if (!this.canMove() || isNaN(ms)) return;
     this.halt();
     this.goTo(ms);
-    this.go('paused');
+    this.stand();
     this.snippetDue = true;
+    this.unlock();
     this.snippet();
   }
 
@@ -274,6 +289,7 @@ export class Player {
   close() {
     if (this.closed) return;
     this.pause();
+    this.go('paused'); // Also if it was suspended, because nothing will follow.
     this.closed = true;
     this.context.removeEventListener('statechange', this.contextChanged);
     this.loader.close();
@@ -292,7 +308,10 @@ export class Player {
   }
 
   private emit<K extends keyof PlayerEvents>(event: K, detail: PlayerEvents[K]) {
-    for (const listener of [...this.listeners[event]]) listener(detail);
+    for (const listener of [...this.listeners[event]]) {
+      // A mistake in the app shouldn't stop us halfway. It is thrown a moment later instead, so it still shows up as an error.
+      try { listener(detail); } catch (error) { queueMicrotask(() => { throw error; }); }
+    }
   }
 
   private report(error: unknown) {
@@ -300,20 +319,55 @@ export class Player {
     else console.error('The player can\'t play:', error);
   }
 
+  /** Follows the context, which can be stopped by the app, a phone call or the browser. Its event can be late, so some calls look first. */
   private contextChanged = () => {
-    if (this.context.state === 'closed') this.close();
-    // For example by a phone call, or by the app.
-    else if (this.context.state !== 'running') this.pause();
-    else this.snippet();
+    if (this.closed) return;
+    const { state } = this.context;
+    if (state === 'closed') this.close();
+    else if (state === 'running') this.recover();
+    else if (this.current !== 'suspended') {
+      const later = { play: this.wantsToPlay(), rate: this.winding?.rate ?? 0 };
+      this.halt();
+      this.later = later;
+      this.go('suspended');
+    }
   };
+
+  private recover() {
+    if (this.current !== 'suspended') return;
+    const { play, rate } = this.later;
+    this.later = { play: false, rate: 0 };
+    if (!this.songs.length) this.go('paused');
+    else if (rate) this.startWinding(rate, play);
+    else if (play) this.start();
+    else {
+      this.go('paused');
+      this.snippet();
+    }
+  }
+
+  /** Stands still. While suspended, that is for later. */
+  private stand() {
+    if (this.current === 'suspended') this.later = { play: false, rate: 0 };
+    else this.go('paused');
+  }
 
   private unlock() {
     // Rejects only when the context is being closed.
     if (this.context.state !== 'running') this.context.resume().catch(() => {});
   }
 
-  /** Is it playing, or will it be after buffering or winding? */
-  private wantsToPlay() { return this.winding?.resume ?? (this.current === 'playing' || this.current === 'buffering'); }
+  /** Is there a song to move in? A `track` listener can change the playlist, so it hears about the song before we look. */
+  private canMove() {
+    this.contextChanged();
+    this.follow();
+    return !this.closed && this.songs.length > 0;
+  }
+
+  /** Is it playing, or will it be after buffering, winding or being suspended? */
+  private wantsToPlay() {
+    return this.current === 'suspended' ? this.later.play : this.winding?.resume ?? (this.current === 'playing' || this.current === 'buffering');
+  }
 
   // --- Playlist
 
@@ -323,7 +377,7 @@ export class Player {
     this.index = to;
     this.goTo(0);
     if (play) this.start();
-    else this.go('paused');
+    else this.stand();
     if (to !== from) this.emit('track', { from, to });
   }
 
@@ -438,6 +492,7 @@ export class Player {
 
   /** Plays from where we are, or waits for the chunk that is needed. */
   private start() {
+    if (this.current === 'suspended' && this.context.state !== 'running') { this.later = { play: true, rate: 0 }; return; }
     if (this.at >= this.song.totalSamples) return this.ended();
     this.snippetDue = false;
     const piece = this.piece(), rate = this.song.sampleRate;
@@ -448,6 +503,12 @@ export class Player {
     this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at };
     this.schedule();
     this.go('playing');
+  }
+
+  private startWinding(rate: number, resume: boolean) {
+    this.winding = { rate, since: performance.now(), resume };
+    this.go('winding');
+    this.tick();
   }
 
   /** Lines up every chunk that is ready, each starting on the sample after the one before, on into the next songs. */
@@ -472,7 +533,7 @@ export class Player {
   private timeOf(sample: number) { return this.run!.startedAt + (sample - this.at) / this.song.sampleRate; }
 
   private tick() {
-    this.follow();
+    if (!this.canMove()) return;
     const { totalSamples } = this.song, sample = this.sample();
     this.loader.focus(this.piece(this.chunkOf(sample)));
     if (this.winding) {

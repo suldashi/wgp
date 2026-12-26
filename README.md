@@ -95,8 +95,29 @@ Songs that weren't played for `diskDays` are removed the next time a player is o
 You make the `AudioContext`, and it stays yours. You can share it between players and with the app's other sounds.
 
 - Make it with the sample rate of the songs, as explained above.
-- `play`, `wind` and `scrub` resume it if needed. If you suspend it, or a phone call does, the player pauses.
-- `player.close()` leaves it open. Call `context.close()` once nothing needs it any more. That closes its players too.
+- While it isn't running, the player is `suspended`: before the first click, after you suspend it, or during a phone call. Once it runs again, the player goes on with what it was doing.
+- Only `play`, `wind` and `scrub` try to resume it, so nothing else undoes it when you suspend it.
+- **Resume it at the start of the click**, not after loading something, because browsers may only allow it for a short time:
+
+  ```ts
+  button.onclick = async () => {
+    void context.resume();
+    const player = await Player.open(context, songs);
+    player.play();
+  };
+  ```
+- To stay paused after an interruption, for example to count down first, call `player.pause()` when the state becomes `suspended`.
+- `player.close()` leaves it open. Call `context.close()` once nothing needs it any more. That closes its players too, for good: a closed context can't be opened again, so you need a new one and a new player.
+
+### The iPhone's silent switch
+
+An iPhone on silent mutes the player, as it does all Web Audio by default. The player can't tell: everything looks as if it plays. If sound is the point of your page, you can ask Safari to treat it like a music app, from about iOS 17:
+
+```ts
+if ('audioSession' in navigator) navigator.audioSession.type = 'playback';
+```
+
+This is for the whole page, so the player leaves it to you. It also pauses music from other apps. Some versions of iOS had bugs with it, so try it on a real phone.
 
 ## Your own fetch
 
@@ -146,7 +167,17 @@ effect.connect(after);
 
 ## States and errors
 
-The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
+The states are `paused`, `playing`, `buffering`, `winding`, `failed` and `suspended`, explained in `src/player.ts`.
+
+`suspended` means the `AudioContext` isn't running, so there can be no sound. You can still call everything, and the player does what you last asked once the context runs. A button that calls `play` is enough to fix it:
+
+```ts
+player.on('state', ({ to }) => { tapToPlay.hidden = to !== 'suspended'; });
+tapToPlay.onclick = () => player.play();
+if (player.state === 'suspended') tapToPlay.hidden = false; // no event for the state it starts in
+```
+
+If an `on` callback of yours throws, the player carries on, and the error shows up as an uncaught one.
 
 If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
 

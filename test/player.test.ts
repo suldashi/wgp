@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import { Disk } from '../src/disk.ts';
 import type { Manifest } from '../src/manifest.ts';
-import { Player, type PlayerOptions } from '../src/player.ts';
+import { Player, type PlayerOptions, type State } from '../src/player.ts';
 
 const RATE = 1000, CHUNK = 10_000, OVERLAP = 100, TOTAL = 45_000;
 /** Files of 1000 bytes. Decoded, a chunk is 40,800. */
@@ -19,11 +19,15 @@ type Started = { song: string; chunk: number; at: number; offset: number; stoppe
 let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[], files: string[];
 
 class FakeContext extends EventTarget {
-  state = 'suspended'; baseLatency = 0; destination = {};
+  state = 'running'; baseLatency = 0; destination = {};
   sampleRate: number;
   constructor({ sampleRate }: { sampleRate: number }) { super(); context = this; this.sampleRate = sampleRate; }
   get currentTime() { return performance.now() / 1000; }
   async resume() { this.state = 'running'; this.dispatchEvent(new Event('statechange')); }
+  /** Stops by itself, or because of someone else. */
+  stop(state = 'suspended') { this.state = state; this.dispatchEvent(new Event('statechange')); }
+  /** Like a browser before the first click. Returns what allows it. */
+  block() { const resume = this.resume.bind(this); this.resume = async () => {}; this.stop(); return () => { this.resume = resume; }; }
   async close() { this.state = 'closed'; this.dispatchEvent(new Event('statechange')); }
   async decodeAudioData(data: { song: string; chunk: number }) {
     if (damaged.has(data.chunk)) throw new Error('damaged');
@@ -195,16 +199,180 @@ test('scrubbing pauses, and always sounds the place where you stop', async () =>
 });
 
 test('scrubbing and winding before the browser allows sound don\'t pile up', async () => {
-  const { player } = await open(), resume = context.resume.bind(context);
-  context.resume = async () => {};
+  const { player } = await open(), allow = context.block();
   await pass(100);
   player.wind(4);
   await pass(1000);
   for (let ms = 0; ms <= 2000; ms += 100) { player.scrub(ms); await pass(50); }
   assert.equal(started.length, 0);
-  await resume();
+  allow();
+  await context.resume();
   await pass(100);
   assert.deepEqual(started.map(s => s.offset), [2], 'only the place where you stopped');
+});
+
+test('is suspended with the context, and then goes on with what it was doing', async () => {
+  const { player, states } = await open();
+  await pass(100);
+  player.play();
+  await pass(5000);
+  context.stop('interrupted');
+  const { position } = player;
+  assert.ok(started.every(s => s.stopped !== undefined), 'silent');
+  await pass(60_000);
+  assert.deepEqual([player.state, player.position], ['suspended', position]);
+  await context.resume();
+  await pass(1000);
+  assert.ok(Math.abs(player.position - position - 1000) < 100, `${player.position}`);
+  player.wind(4);
+  context.stop();
+  await pass(1000);
+  await context.resume();
+  assert.equal(player.state, 'winding');
+  player.wind(0);
+  player.pause();
+  context.stop();
+  await context.resume();
+  assert.deepEqual(states, ['playing', 'suspended', 'playing', 'winding', 'suspended', 'winding', 'playing', 'paused', 'suspended', 'paused']);
+});
+
+test('while suspended it remembers what it is asked, and does that later', async () => {
+  const cases: [string, (p: Player) => void, [State, number, number]][] = [
+    ['pause', p => p.pause(), ['paused', 0, 2000]],
+    ['pause and play', p => { p.pause(); p.seek(7000); p.play(); }, ['playing', 0, 7000]],
+    ['seek', p => p.seek(9000), ['playing', 0, 9000]],
+    ['next', p => p.next(), ['playing', 1, 0]],
+    ['remove', p => p.remove(0), ['playing', 0, 0]],
+    ['remove all', p => { p.remove(0); p.remove(0); }, ['paused', -1, 0]],
+    ['wind', p => { p.pause(); p.wind(4); }, ['winding', 0, 2000]],
+    ['wind and let go', p => { p.wind(4); p.wind(0); }, ['playing', 0, 2000]],
+    ['scrub', p => p.scrub(3000), ['paused', 0, 3000]],
+  ];
+  for (const [name, act, [state, track, position]] of cases) {
+    const { player, states } = await open(['b/manifest.json', 'c/manifest.json']);
+    await pass(1000);
+    player.seek(2000);
+    player.play();
+    const allow = context.block();
+    states.length = 0;
+    act(player);
+    await pass(500);
+    assert.deepEqual([player.state, states], ['suspended', []], name);
+    allow();
+    await context.resume();
+    assert.deepEqual([player.state, player.track, states], [state, track, [state]], name);
+    assert.ok(Math.abs(player.position - position) < 100, `${name}: ${player.position}`);
+    player.close();
+  }
+});
+
+test('before the first click it is suspended, and only play, wind and scrub try to change that', async () => {
+  const blocked = new FakeContext({ sampleRate: RATE }), allow = blocked.block();
+  const player = await Player.open(blocked as unknown as AudioContext, 'manifest.json');
+  await pass(100);
+  assert.equal(player.state, 'suspended');
+  player.play(); // too early, so the browser does nothing
+  await pass(1000);
+  allow();
+  player.seek(1000); player.select(0); player.pause();
+  assert.equal(player.state, 'suspended');
+  player.play();
+  assert.equal(player.state, 'playing');
+  blocked.stop();
+  player.scrub(1000);
+  assert.equal(player.state, 'paused');
+  blocked.stop();
+  player.wind(4);
+  assert.equal(player.state, 'winding');
+  player.close();
+});
+
+test('looks at the context itself, because its event can be late', async () => {
+  const { player } = await open(), own = context, resume = own.resume.bind(own), tell = () => own.dispatchEvent(new Event('statechange'));
+  await pass(100);
+  player.play();
+  await pass(1000);
+  own.resume = async () => {}; // takes a moment
+  own.state = 'suspended';
+  player.play();
+  assert.equal(player.state, 'suspended');
+  tell();
+  await resume();
+  assert.equal(player.state, 'playing');
+  own.stop();
+  own.state = 'running';
+  player.pause();
+  player.play();
+  assert.equal(player.state, 'playing');
+  tell();
+  assert.equal(player.state, 'playing');
+});
+
+test('a chunk that was missing is asked for again after being suspended', async () => {
+  broken.add('0.mp3');
+  const { player } = await open();
+  player.on('error', () => {});
+  await pass(100);
+  player.play();
+  context.stop();
+  await pass(500);
+  broken.clear();
+  await context.resume();
+  await pass(100);
+  assert.equal(player.state, 'playing');
+});
+
+test('ignores numbers that aren\'t', async () => {
+  const { player } = await open();
+  await pass(100);
+  player.play();
+  await pass(1000);
+  const { position } = player;
+  player.seek(NaN); player.scrub(NaN); player.wind(NaN); player.wind(Infinity); player.select(NaN);
+  assert.deepEqual([player.state, player.position], ['playing', position]);
+  player.seek(Infinity);
+  assert.equal(player.position, player.duration);
+});
+
+test('a listener that throws doesn\'t stop the player, and its error isn\'t lost', async () => {
+  const thrown: string[] = [];
+  mock.method(globalThis, 'queueMicrotask', (act: () => void) => { try { act(); } catch (error) { thrown.push(String(error)); } });
+  const { player } = await open(['b/manifest.json', 'c/manifest.json']), heard: unknown[] = [];
+  player.on('track', () => { throw new Error('app bug'); });
+  player.on('track', event => heard.push(event));
+  await pass(1000);
+  player.play();
+  await pass(14_900);
+  now += 130; // the next song has begun, but the player hasn't noticed yet
+  player.pause();
+  assert.deepEqual([player.state, player.track, heard, thrown], ['paused', 1, [{ from: 0, to: 1 }], ['Error: app bug']]);
+  assert.ok(started.filter(s => s.song === 'c').every(s => s.stopped !== undefined), 'silent');
+});
+
+test('a listener can empty the playlist, whatever the player was doing', async () => {
+  const acts: ((p: Player) => void)[] = [() => {}, p => p.seek(5), p => p.scrub(5), p => p.wind(4), p => p.next(), p => p.previous(), p => p.select(1), p => p.remove(1), p => p.move(0, 1), p => p.pause()];
+  for (const act of acts) {
+    const { player } = await open(['b/manifest.json', 'c/manifest.json']);
+    player.on('track', () => { while (player.track >= 0) player.remove(0); });
+    await pass(1000);
+    player.play();
+    await pass(14_900);
+    now += 130;
+    act(player);
+    await pass(100);
+    assert.deepEqual([player.state, player.track, player.position], ['paused', -1, 0], String(act));
+    player.close();
+  }
+});
+
+test('next goes on from the song you hear, even if it only just began', async () => {
+  const { player } = await open(['b/manifest.json', 'c/manifest.json', 'd/manifest.json']);
+  await pass(1000);
+  player.play();
+  await pass(14_900);
+  now += 130;
+  player.next();
+  assert.equal(player.track, 2);
 });
 
 test('a snippet that is still due doesn\'t sound over the song', async () => {
@@ -217,15 +385,11 @@ test('a snippet that is still due doesn\'t sound over the song', async () => {
   assert.deepEqual(started.map(s => [s.chunk, s.offset]), [[0, 1], [0, 2], [1, 0], [2, 0]]);
 });
 
-test('an interruption pauses, and nothing happens after closing', async () => {
+test('nothing happens after closing', async () => {
   const { player } = await open();
   await pass(100);
   player.play();
   await pass(100);
-  context.state = 'interrupted';
-  context.dispatchEvent(new Event('statechange'));
-  assert.equal(player.state, 'paused');
-  player.play();
   player.close();
   player.play(); player.seek(5); player.wind(4); player.scrub(5);
   assert.equal(player.state, 'paused');
