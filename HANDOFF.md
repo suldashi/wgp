@@ -86,11 +86,13 @@ One bad chunk doesn't hold up the others:
 
 ### Playlist
 
-`Player.open` takes one manifest address or a list. There is always a playlist: one address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` always uses 48 kHz.
+`Player.open` takes one manifest address or a list. One address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` always uses 48 kHz.
 
 Songs follow each other without a gap. `schedule` lines up every chunk that is decoded, on into the next songs. `follow` changes the current song, and fires `track`, once you hear it, up to 50 ms late. If the next song isn't there in time, the player buffers at its start. It pauses at the end of the last song.
 
 `setPlaylist`, `add`, `remove` and `move` change the playlist, and all go through `edit`. It gives the loader the new list, which forgets songs that are gone from memory but not from disk. The next song may already be lined up, 10 to 30 seconds ahead. If it is no longer next, `cut` in `output.ts` takes it back and `schedule` lines up the right one. The current song isn't touched.
+
+The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. The `AudioContext` is made when the player opens, at 48 kHz if there is no song yet, and later songs must match it.
 
 Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones.
 

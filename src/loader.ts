@@ -72,10 +72,13 @@ export class Loader {
 
   get(piece: Piece) { return this.decoded.get(piece); }
 
-  /** Takes a new playlist, and forgets the songs that are no longer in it. `focus` has to follow. */
+  /** Takes a new playlist, and forgets the songs that are no longer in it. `focus` has to follow, unless it's empty. */
   update(songs: Song[]) {
     this.songs = [...songs];
     this.center = undefined;
+    this.near = [];
+    this.wanted.clear();
+    this.stored = [];
     const pieces = new Set(songs.flatMap(song => song.pieces));
     for (const [piece, request] of this.downloads) if (!pieces.has(piece)) { this.downloads.delete(piece); request.abort(); }
     for (const list of [this.files, this.decoded, this.failures, this.tried, this.gone, this.offered]) {

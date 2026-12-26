@@ -19,7 +19,8 @@ let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<s
 
 class FakeContext {
   state = 'suspended'; baseLatency = 0; destination = {}; onstatechange: (() => void) | null = null;
-  constructor() { context = this; }
+  sampleRate: number;
+  constructor({ sampleRate }: { sampleRate: number }) { context = this; this.sampleRate = sampleRate; }
   get currentTime() { return performance.now() / 1000; }
   async resume() { this.state = 'running'; this.onstatechange?.(); }
   async close() { this.state = 'closed'; }
@@ -54,19 +55,22 @@ async function pass(ms: number) {
   }
 }
 let now = 0;
+/** Of every manifest. */
+let rate = RATE;
 
 beforeEach(() => {
   started = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
   Object.assign(globalThis, { AudioContext: FakeContext });
+  rate = RATE;
   mock.method(globalThis, 'fetch', async (input: string | URL) => {
     const url = new URL(input, 'http://x/song/'), [song, name] = url.pathname.split('/').slice(-2) as [string, string];
     asked.push(name);
     if (name.endsWith('.mp3')) files.push(song + parseInt(name));
     const key = held.has(name) ? name : `${song}/${name}`;
     if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
-    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => song === 'b' ? short : manifest, arrayBuffer: async () => ({ song, chunk: parseInt(name), slice() { return this; } }) };
+    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => ({ ...song === 'b' ? short : manifest, sampleRate: rate }), arrayBuffer: async () => ({ song, chunk: parseInt(name), slice() { return this; } }) };
   });
 });
 afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
@@ -336,7 +340,7 @@ test('a playlist plays every song in turn, then pauses at the end of the last', 
 test('one song is a playlist with only that song', async () => {
   const { player } = await open('b/manifest.json');
   assert.deepEqual([player.tracks, player.track], [[short], 0]);
-  assert.equal(player.manifest, player.tracks[0]);
+  assert.deepEqual(player.manifest, player.tracks[0]);
   player.next();
   player.previous();
   assert.equal(player.track, 0);
@@ -389,8 +393,7 @@ test('winding or seeking to the end of a song goes on to the next, if it was pla
   assert.deepEqual([player.track, player.state], [0, 'paused']);
 });
 
-test('a playlist needs at least one song, and all their manifests', async () => {
-  await assert.rejects(open([]), /no songs/);
+test('opening a playlist needs the manifests of all its songs', async () => {
   absent.add('manifest.json');
   await assert.rejects(open(playlist), /404 for .*manifest\.json/);
 });
@@ -569,8 +572,6 @@ test('removing the current song goes on with the next, or with the one before at
   assert.ok(player.position < 200);
   assert.ok(!states.includes('paused'));
   assert.deepEqual(tracks, [{ from: 0, to: 0 }, { from: 0, to: 1 }, { from: 1, to: 0 }]);
-  assert.throws(() => player.remove(0), /at least one song/);
-  assert.equal(player.state, 'playing');
 });
 
 test('a new playlist stops the sound, and forgets the old songs', async () => {
@@ -599,7 +600,6 @@ test('a song whose manifest can\'t be loaded changes nothing, and songs are adde
   absent.add('manifest.json');
   await assert.rejects(player.add('b/manifest.json'), /404/);
   await assert.rejects(player.setPlaylist('b/manifest.json'), /404/);
-  await assert.rejects(player.setPlaylist([]), /no songs/);
   assert.deepEqual([songsOf(player), player.state], [[45], 'playing']);
   absent.clear();
   held.set('b/manifest.json', () => {});
@@ -644,4 +644,62 @@ test('playlist changes while paused, winding or buffering leave the current song
   held.get('e/2.mp3')!();
   await pass(100);
   assert.equal(player.state, 'playing');
+});
+
+test('the playlist can become empty, and playing it is an error', async () => {
+  for (const empty of [(p: Player) => p.remove(0), (p: Player) => p.setPlaylist([])]) {
+    const { player, states } = await open(['a/manifest.json']), errors: unknown[] = [], tracks: unknown[] = [];
+    player.on('error', error => errors.push(error));
+    player.on('track', event => tracks.push(event));
+    await pass(1000);
+    player.play();
+    await pass(1000);
+    void empty(player);
+    await pass(100);
+    assert.ok(started.every(s => s.stopped !== undefined), 'silent');
+    const nothing = () => assert.deepEqual([player.tracks, player.track, player.manifest, player.duration, player.position, player.state], [[], -1, undefined, 0, 0, 'paused']);
+    nothing();
+    assert.deepEqual(tracks, [{ from: 0, to: -1 }]);
+    files = []; started = [];
+    player.play();
+    assert.match(String(errors), /nothing to play/);
+    player.seek(1000); player.wind(4); player.wind(0); player.scrub(1000); player.pause();
+    player.next(); player.previous(); player.select(0); player.remove(0); player.move(0, 1);
+    await player.add([]);
+    await pass(5000);
+    nothing();
+    assert.deepEqual([errors.length, files, started], [1, [], []]);
+
+    // It is as good as new.
+    void player.add(['c/manifest.json', 'b/manifest.json']);
+    await pass(1000);
+    assert.deepEqual([songsOf(player), player.track, player.state, player.position], [[45, 15], 0, 'paused', 0]);
+    assert.deepEqual(tracks.slice(1), [{ from: -1, to: 0 }]);
+    player.play();
+    await pass(1000);
+    assert.deepEqual([player.state, started[0]!.song], ['playing', 'c']);
+    assert.ok(states.every(state => state === 'playing' || state === 'paused'));
+    player.close();
+    started = [];
+  }
+});
+
+test('a player can be opened without songs, and closed again', async () => {
+  const logged = mock.method(console, 'error', () => {}).mock;
+  rate = 48000;
+  const player = await Player.open();
+  assert.deepEqual([player.track, player.duration, context.sampleRate], [-1, 0, 48000]);
+  player.play();
+  assert.deepEqual([player.state, logged.callCount()], ['paused', 1]);
+  assert.match(String(logged.calls[0]!.arguments[1]), /nothing to play/);
+  void player.setPlaylist('a/manifest.json');
+  await pass(1000);
+  player.play();
+  await pass(100);
+  assert.deepEqual([player.track, player.state], [0, 'playing']);
+  rate = 44100;
+  await assert.rejects(player.add('b/manifest.json'), /same sample rate/);
+  assert.equal(player.state, 'playing');
+  player.close();
+  (await Player.open([])).close();
 });

@@ -50,7 +50,9 @@ player.on('playlist', () => {}); // `tracks` changed, and maybe `track`
 
 Only `setPlaylist` stops the sound. If you remove the current song, the next one starts, or the one before it if it was the last. If a manifest can't be loaded, `add` and `setPlaylist` reject and the playlist stays as it was.
 
-There is always a playlist: a single address is a playlist of one song, and the only song can't be removed. `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
+A single address is a playlist of one song. A playlist can also be empty, after `Player.open()` without songs, or when you remove the last one. `track` is then -1 and `manifest` is undefined, and `play` gives an error, because there is nothing to play.
+
+`position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
 
 ## Memory and disk
 
@@ -72,7 +74,7 @@ Songs that weren't played for `diskDays` are removed the next time a player is o
 
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
 
-If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
+If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
 
 If a manifest can't be loaded there is no player yet, so `Player.open` rejects instead. One function can handle both:
 
