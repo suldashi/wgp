@@ -58,7 +58,13 @@ Three things make the joins inaudible. Keep all three.
 
 The player decodes from one chunk behind the playhead to two ahead, and drops the rest. The compressed files are small, so it downloads the whole song in the background, from the playhead onward and then from the start, and keeps it in memory.
 
-A chunk needed now cancels background downloads. After a failure the loader waits two seconds and tries again.
+A chunk needed now cancels background downloads.
+
+One bad chunk doesn't hold up the others:
+
+- **After most failures** the loader waits two seconds and tries again. Meanwhile it gets the rest of the song, and chunks that failed before come last. If a background download fails too, the connection may be gone, so the background waits for the retry.
+- **After a 404 or 410**, or when a file fails to decode again after an earlier failure, it stops asking.
+- **When playback reaches a chunk it can't get**, it asks once more. If that fails, the state becomes `failed` and there is an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
 
 ### States
 
@@ -97,7 +103,7 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 ## Known limits
 
-- **A chunk that is permanently missing** is retried every two seconds for as long as the player is open. The background download never gets past it, though parts near the playhead still load.
+- **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
 - **The whole compressed song stays in memory**, about 1.2 MB per minute. An hour takes about 72 MB.
 - **Opening a song downloads all of it**, even if only a few seconds are played.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.

@@ -24,6 +24,7 @@ const NEXT: Record<State, State[]> = {
 
 export type PlayerEvents = {
   state: { from: State; to: State };
+  /** Playback stopped because part of the song couldn't be loaded. Goes to console.error if nobody listens. */
   error: unknown;
 };
 
@@ -262,7 +263,8 @@ export class Player {
     // Any other chunk is tried again when it's needed.
     if (this.current !== 'buffering' || chunk !== this.chunkOf(this.at)) return;
     this.go('failed');
-    this.emit('error', error);
+    if (this.listeners.error.size) this.emit('error', error);
+    else console.error('Part of the song could not be loaded:', error);
   }
 
   /** Plays the snippet that is due, now or as soon as it can. */

@@ -11,7 +11,7 @@ Plays songs in the browser from small chunks, so a long song never has to be dec
 ```ts
 const player = await Player.open('/songs/123/manifest.json');
 player.on('state', ({ from, to }) => {});
-player.on('error', error => {});
+player.on('error', error => {}); // without this, errors go to console.error
 
 player.play();      // call it from a click or tap the first time, or browsers won't allow sound
 player.pause();
@@ -24,6 +24,21 @@ player.state; player.position; player.duration; player.manifest;
 ```
 
 The states are `paused`, `playing`, `buffering`, `winding` and `failed`, explained in `src/player.ts`.
+
+If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
+
+If the manifest can't be loaded there is no player yet, so `Player.open` rejects instead. One function can handle both:
+
+```ts
+const showError = error => {}; // tell the listener
+
+try {
+  const player = await Player.open('/songs/123/manifest.json');
+  player.on('error', showError);
+} catch (error) {
+  showError(error);
+}
+```
 
 ## Try it
 

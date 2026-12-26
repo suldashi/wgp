@@ -2,9 +2,12 @@ import type { Manifest } from './manifest.ts';
 
 const BEHIND = 1, AHEAD = 2, RETRY_AFTER = 2000;
 
+/** The server says there is no such file, so there is no point in asking again soon. */
+class NoSuchFile extends Error {}
+
 async function get(url: string | URL, signal?: AbortSignal) {
   const response = await fetch(url, { signal: signal ?? null });
-  if (!response.ok) throw new Error(`${response.status} for ${url}`);
+  if (!response.ok) throw new (response.status === 404 || response.status === 410 ? NoSuchFile : Error)(`${response.status} for ${url}`);
   return response;
 }
 
@@ -33,6 +36,10 @@ export class Loader {
   private decoding = new Set<number>();
   /** Left alone until `retry` goes off. */
   private failures = new Set<number>();
+  /** Failed before, and hasn't been decoded since. */
+  private tried = new Set<number>();
+  /** Missing or damaged for good. Left alone until `need` asks for it. */
+  private gone = new Set<number>();
   private retry: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
 
@@ -51,9 +58,9 @@ export class Loader {
     this.work();
   }
 
-  /** Like `focus`, but tries this chunk again right away if it has just failed. */
+  /** Like `focus`, but tries this chunk again right away if it has failed, even if we had given up on it. */
   need(chunk: number) {
-    this.failures.delete(chunk);
+    for (const list of [this.failures, this.tried, this.gone]) list.delete(chunk);
     this.focus(chunk);
   }
 
@@ -74,19 +81,20 @@ export class Loader {
     const nearby = [];
     for (let n = this.center; n <= this.center + AHEAD; n++) nearby.push(n);
     for (let n = this.center - 1; n >= this.center - BEHIND; n--) nearby.push(n);
-    const todo = nearby.filter(n => n in this.names && !this.decoded.has(n) && !this.decoding.has(n) && !this.failures.has(n));
+    const todo = nearby.filter(n => n in this.names && !this.decoded.has(n) && !this.decoding.has(n) && !this.failures.has(n) && !this.gone.has(n));
     const missing = todo.filter(n => !this.files.has(n));
-    // What is needed now shouldn't have to share the connection.
-    if (missing.length) for (const [n, request] of this.downloads) if (!this.near(n)) { this.downloads.delete(n); request.abort(); }
+    // What is needed now shouldn't have to share the connection, unless it may well fail again.
+    if (missing.some(n => !this.tried.has(n))) for (const [n, request] of this.downloads) if (!this.near(n)) { this.downloads.delete(n); request.abort(); }
     for (const n of todo) void (this.files.has(n) ? this.decode(n) : this.download(n));
 
     // Nothing urgent, so get the rest of the song, from here to the end and then from the start.
-    if (this.downloads.size || this.failures.size) return;
+    // If that just failed too, the connection may be gone, so wait for the retry.
+    if (this.downloads.size || [...this.failures].some(n => !this.near(n))) return;
     const { length } = this.names;
-    for (let i = 0; i < length; i++) {
-      const n = (this.center + i) % length;
-      if (!this.files.has(n)) return void this.download(n);
-    }
+    const rest = this.names.map((_, i) => (this.center + i) % length).filter(n => !this.files.has(n) && !this.failures.has(n) && !this.gone.has(n));
+    // Those that failed before come last, so they don't hold up the others.
+    const next = rest.find(n => !this.tried.has(n)) ?? rest[0];
+    if (next !== undefined) void this.download(next);
   }
 
   private async download(n: number) {
@@ -102,7 +110,7 @@ export class Loader {
     } catch (error) {
       if (!wanted()) return;
       this.downloads.delete(n);
-      return this.failed(n, error);
+      return this.failed(n, error, error instanceof NoSuchFile);
     }
     this.downloads.delete(n);
     this.work();
@@ -116,20 +124,26 @@ export class Loader {
       this.decoding.delete(n);
       if (this.closed || !this.near(n)) return;
       this.decoded.set(n, buffer);
+      this.tried.delete(n);
     } catch (error) {
       this.decoding.delete(n);
       if (this.closed) return;
-      // It may have arrived damaged.
+      // It may have arrived damaged. If it does so again, the file itself is.
       this.files.delete(n);
-      return this.failed(n, error);
+      return this.failed(n, error, this.tried.has(n));
     }
     this.onload(n);
   }
 
-  private failed(n: number, error: unknown) {
-    this.failures.add(n);
-    clearTimeout(this.retry);
-    this.retry = setTimeout(() => { this.failures.clear(); this.work(); }, RETRY_AFTER);
+  private failed(n: number, error: unknown, forGood: boolean) {
+    this.tried.add(n);
+    if (forGood) this.gone.add(n);
+    else {
+      this.failures.add(n);
+      clearTimeout(this.retry);
+      this.retry = setTimeout(() => { this.failures.clear(); this.work(); }, RETRY_AFTER);
+    }
     this.onerror(n, error);
+    this.work();
   }
 }

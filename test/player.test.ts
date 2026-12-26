@@ -10,7 +10,7 @@ const manifest: Manifest = {
 };
 
 type Started = { chunk: number; at: number; offset: number; stopped?: number };
-let started: Started[], context: FakeContext, broken: Set<string>, held: Map<string, () => void>, asked: string[];
+let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[];
 
 class FakeContext {
   state = 'suspended'; baseLatency = 0; destination = {}; onstatechange: (() => void) | null = null;
@@ -19,6 +19,7 @@ class FakeContext {
   async resume() { this.state = 'running'; this.onstatechange?.(); }
   async close() { this.state = 'closed'; }
   async decodeAudioData(data: { chunk: number }) {
+    if (damaged.has(data.chunk)) throw new Error('damaged');
     const start = Math.max(0, data.chunk * CHUNK - OVERLAP);
     return { chunk: data.chunk, sampleRate: RATE, length: Math.min(TOTAL, (data.chunk + 1) * CHUNK + OVERLAP) - start };
   }
@@ -50,7 +51,7 @@ async function pass(ms: number) {
 let now = 0;
 
 beforeEach(() => {
-  started = []; broken = new Set(); held = new Map(); asked = []; now = 0;
+  started = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
   Object.assign(globalThis, { AudioContext: FakeContext });
@@ -58,7 +59,7 @@ beforeEach(() => {
     const url = new URL(input, 'http://x/song/'), name = url.pathname.split('/').at(-1)!;
     asked.push(name);
     if (held.has(name)) await new Promise<void>(resolve => held.set(name, resolve));
-    return { ok: !broken.has(name), status: 500, url: url.href, json: async () => manifest, arrayBuffer: async () => ({ chunk: parseInt(name), slice() { return this; } }) };
+    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => manifest, arrayBuffer: async () => ({ chunk: parseInt(name), slice() { return this; } }) };
   });
 });
 afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
@@ -206,4 +207,102 @@ test('after a failed download it tries again by itself', async () => {
   player.play();
   await pass(100);
   assert.equal(player.state, 'playing');
+});
+
+const times = (name: string) => asked.filter(other => other === name).length;
+
+test('a chunk that doesn\'t exist is asked for once, and the rest of the song still downloads', async () => {
+  absent.add('1.mp3');
+  const { player, states } = await open(), errors: unknown[] = [];
+  player.on('error', error => errors.push(error));
+  await pass(10_000);
+  assert.deepEqual(['1.mp3', '3.mp3', '4.mp3'].map(times), [1, 1, 1]);
+  assert.equal(errors.length, 0, 'not a problem until it is needed');
+
+  player.seek(9000);
+  player.play();
+  await pass(5000);
+  assert.deepEqual(states, ['playing', 'buffering', 'failed']);
+  assert.equal(player.position, 10_000);
+  assert.equal(errors.length, 1);
+  assert.equal(times('1.mp3'), 2, 'once more, because it was needed');
+
+  player.seek(20_000);
+  player.play();
+  await pass(1000);
+  assert.equal(player.state, 'playing', 'the song goes on after it');
+  absent.clear();
+  player.seek(10_000);
+  await pass(100);
+  assert.equal(player.state, 'playing', 'it was put back');
+});
+
+test('a chunk that keeps failing doesn\'t hold up the rest', async () => {
+  for (const name of ['1.mp3', '3.mp3']) { // near the playhead, and in the background
+    asked = [];
+    broken = new Set([name]);
+    const { player } = await open();
+    await pass(5000);
+    assert.equal(times('4.mp3'), 1, `4 arrives without ${name}`);
+    assert.ok(times(name) >= 2, 'and it is still tried again');
+    player.close();
+  }
+});
+
+test('a slow background download is left alone while a chunk near the playhead is tried again', async () => {
+  broken.add('1.mp3');
+  held.set('3.mp3', () => {});
+  await open();
+  await pass(9000);
+  assert.ok(times('1.mp3') > 3);
+  assert.equal(times('3.mp3'), 1);
+});
+
+test('without a connection it asks for little, and carries on once it is back', async () => {
+  broken = new Set(manifest.chunks);
+  const { player } = await open();
+  await pass(1000);
+  assert.deepEqual(asked.slice(1).sort(), ['0.mp3', '1.mp3', '2.mp3', '3.mp3'], 'what is nearby, and one more to see if it works');
+  broken.clear();
+  await pass(5000);
+  assert.equal(times('4.mp3'), 1);
+  player.seek(42_000);
+  player.play();
+  await pass(100);
+  assert.equal(player.state, 'playing');
+});
+
+test('a damaged file is downloaded once more, then left alone', async () => {
+  damaged.add(1);
+  const { player } = await open();
+  await pass(10_000);
+  assert.deepEqual(['1.mp3', '4.mp3'].map(times), [2, 1]);
+  damaged.clear();
+  player.seek(10_000);
+  player.play();
+  await pass(100);
+  assert.equal(player.state, 'playing');
+});
+
+test('errors go to the callback, or to the console if there is none', async () => {
+  const logged = mock.method(console, 'error', () => {}).mock;
+  absent.add('4.mp3');
+  const { player } = await open(), errors: unknown[] = [];
+  await pass(1000);
+  assert.equal(logged.callCount(), 0, 'not needed yet');
+  player.seek(42_000);
+  player.play();
+  await pass(100);
+  assert.equal(player.state, 'failed');
+  assert.equal(logged.callCount(), 1);
+  assert.match(String(logged.calls[0]!.arguments[1]), /404 for .*4\.mp3/);
+
+  const stop = player.on('error', error => errors.push(error));
+  player.play();
+  await pass(100);
+  assert.deepEqual([errors.length, logged.callCount()], [1, 1], 'only to the callback');
+  stop();
+  player.play();
+  await pass(100);
+  assert.deepEqual([errors.length, logged.callCount()], [1, 2], 'back to the console');
 });
