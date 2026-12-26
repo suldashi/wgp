@@ -37,7 +37,7 @@ player.track;       // the place of the current song in the list
 player.tracks;      // every song's manifest
 ```
 
-There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. There can still be a very short gap between songs.
+There is always a playlist: a single address is a playlist of one song. `position`, `duration`, `manifest` and `seek` are about the current song. Songs follow each other without a gap, if the files you prepared them from do. For an album whose songs run into each other, use lossless files such as FLAC.
 
 The player uses about 64 MB of memory for audio at most. To change that, use `Player.open(songs, { memoryMB: 32 })`. It always needs about 8.
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -39,8 +39,8 @@ test('chunks put back together are the song, with nothing lost or moved', async 
     manifest.chunks.forEach(({ file: name }, n) => {
       const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', join(dir, name), '-f', 'f32le', '-'], { maxBuffer: 1e8 });
       const start = n * manifest.chunkSamples, length = Math.min(manifest.chunkSamples, total - start);
-      const fileStart = Math.max(0, start - manifest.overlapSamples), skip = start - fileStart;
-      assert.equal(pcm.length / 8, Math.min(total, start + length + manifest.overlapSamples) - fileStart, `length of ${name}`);
+      const skip = manifest.overlapSamples;
+      assert.equal(pcm.length / 8, length + 2 * skip, `length of ${name}`);
       for (let i = 0; i < length; i++) off[start + i] = (pcm.readFloatLE((skip + i) * 8) / .95 - song[(start + i) * 2]!) ** 2;
       assert.ok(average(start, start + length) < .005, `${name} differs by ${average(start, start + length)}`);
       if (n) assert.ok(average(start - 240, start + 240) < .005, `the join before ${name} differs by ${average(start - 240, start + 240)}`);
@@ -75,6 +75,34 @@ test('the waveform is only made when asked for', async () => {
     assert.ok(!('waveform' in manifest));
     assert.deepEqual((await readdir(dir)).sort(), ['0.mp3', 'manifest.json', 'song.wav']);
     assert.equal(await openSongFile(dir, 'waveform.bin'), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a sound that goes on from one song into the next has no click where they join', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wgp-chunks-'));
+  try {
+    // The first song ends just into its second chunk, so that all of it is shorter than the overlap.
+    const tone = 2 * Math.PI * 440 / RATE, lengths = [RATE * 10 + 77, RATE], pcm: Float32Array[] = [];
+    let from = 0;
+    for (const [n, length] of lengths.entries()) {
+      const song = join(dir, `${n}`), raw = `${song}.raw`, source = `${song}.wav`;
+      await mkdir(song);
+      await writeFile(raw, Float32Array.from({ length }, (_, i) => .5 * Math.sin(tone * (from + i))));
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '1', '-i', raw, '-c:a', 'pcm_f32le', source]);
+      const { chunks, overlapSamples } = await makeChunks(source, 'wav', 1, song);
+      for (const { file } of chunks) {
+        const data = execFileSync('ffmpeg', ['-v', 'error', '-i', join(song, file), '-f', 'f32le', '-'], { maxBuffer: 1e8 });
+        pcm.push(new Float32Array(new Uint8Array(data).buffer).subarray(overlapSamples, -overlapSamples));
+      }
+      from += length;
+    }
+    assert.deepEqual(pcm.map(part => part.length), [RATE * 10, 77, RATE]);
+    const all = pcm.flatMap(part => [...part]);
+    // Zero for a perfect tone. Without the continuation it is about 0.17 at the join.
+    const rough = (at: number) => Math.abs(all[at - 1]! + all[at + 1]! - 2 * Math.cos(tone) * all[at]!);
+    for (let at = RATE * 10 - 500; at < RATE * 10 + 500; at++) assert.ok(rough(at) < .001, `${rough(at)} at ${at - RATE * 10}`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

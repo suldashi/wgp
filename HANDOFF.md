@@ -28,7 +28,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 |---|---|---|
 | `src/transcode.ts` | Node.js | `makeChunks`: song in, chunks and `manifest.json` out, and `waveform.bin` if asked for |
 | `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, for any web server |
-| `src/manifest.ts` | both | The manifest type, the only thing the two sides share |
+| `src/manifest.ts` | both | The manifest type (version 4, the only one the player reads), the only thing the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
 | `src/loader.ts` | browser | Downloads and decodes chunks |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
@@ -51,8 +51,8 @@ The `README.md` shows the player's API. The host app handles everything else: ac
 
 Three things make the joins inaudible. Keep all three.
 
-1. **Every file overlaps its neighbours.** Each has 100 ms of extra real audio on both sides, except where the song starts or ends. The player skips it, so the least accurate part of an MP3 is never heard.
-2. **Chunks are placed by sample number** on the `AudioContext` clock. Each starts on the sample after the previous one ends, and nothing waits for an "ended" event.
+1. **Every file has 100 ms of extra sound on both sides**, which the player skips, so the least accurate part of an MP3 is never heard. It is real audio from the neighbouring chunks. Where the song starts or ends, `continuation` in `transcode.ts` makes it up by turning the song around that point.
+2. **Chunks are placed by sample number** on the `AudioContext` clock. Each starts on the sample after the previous one ends, also from one song to the next, and nothing waits for an "ended" event.
 3. **The `AudioContext` runs at the manifest's sample rate.** Otherwise the browser would resample each chunk separately, which can be heard at the joins.
 
 ### Loading
@@ -78,7 +78,7 @@ One bad chunk doesn't hold up the others:
 
 `Player.open` takes one manifest address or a list. There is always a playlist: one address becomes a list of one song. It loads every manifest first, so all lengths are known and changing songs is immediate. If one can't be loaded, `open` rejects. All songs must have the same sample rate, because they share one `AudioContext`; `makeChunks` always uses 48 kHz.
 
-At the end of a song the player goes on to the next, whose first chunks are normally decoded by then. It pauses at the end of the last.
+Songs follow each other without a gap. `schedule` lines up every chunk that is decoded, on into the next songs. `follow` changes the current song, and fires `track`, once you hear it, up to 50 ms late. If the next song isn't there in time, the player buffers at its start. It pauses at the end of the last song.
 
 ### States
 
@@ -94,8 +94,10 @@ At the end of a song the player goes on to the next, whose first chunks are norm
 | ffmpeg only on the server | Common browser builds of ffmpeg are GPL, which is a problem in app stores. Keep ffmpeg out of anything shipped to users. A Docker image that contains it also counts as distributing it. |
 | Users install ffmpeg themselves | `ffmpeg-static` was tried and worked, but it is GPL-3.0-or-later and WGP is MIT. Its ffmpeg for Macs with Apple chips is also built with `--enable-nonfree`, so it can't be passed on to others. |
 | Chunks are for listening only | They are lossy, and LAME makes them about 5% quieter. Keep the original upload for any final output. |
-| A size and SHA-256 for every chunk in the manifest | The size lets the player plan its memory. The hash is for the disk layer that comes next: it will know a chunk it already has, whatever its address. Nothing checks the hash yet. This made the manifest version 3, the only one the player reads. |
-| The player holds the playlist | It needs to know what comes next to play songs without a gap later on. The list is fixed once opened, to keep it small. |
+| A size and SHA-256 for every chunk in the manifest | The size lets the player plan its memory. The hash is for the disk layer that comes next: it will know a chunk it already has, whatever its address. Nothing checks the hash yet. |
+| Made-up sound around a song | Without it, a sound that went on from one song into the next had a click at the join: a roughness of 0.17, against 0.0003 with it. |
+| Songs are only gapless if the uploads were | The player adds no gap and removes none. It doesn't guess which silence to trim or smooth over a join, because that could change the music. Lossless files keep their exact length. Many MP3, M4A and AAC files have a little silence added by their encoder, and ffmpeg can't always tell. |
+| The player holds the playlist | It needs to know what comes next to play songs without a gap. The list is fixed once opened, to keep it small. |
 
 The aim is the smallest version that works, so check before adding features or options.
 
@@ -110,7 +112,8 @@ With one stereo song of about 8 minutes, on a Mac:
 | Memory in the player | about 16 MB decoded (calculated) and 10 MB compressed |
 | Jump to a part not yet downloaded, with 400 ms added to each request | 428–455 ms |
 | Jump once everything is downloaded, with the network off | 15–56 ms |
-| Roughness at joins, in recordings of a steady tone | 0.00016, against about 0.0002 elsewhere |
+| Roughness at joins between chunks, in recordings of a steady tone | 0.00016, against about 0.0002 elsewhere |
+| Roughness where one song joins the next, measured later with another tone | 0.0002, against about 0.0001 elsewhere |
 
 The jump and join figures come from Chromium, Firefox and WebKit. The browser scripts that produced them were throwaway and are not included.
 
@@ -119,7 +122,6 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 ## Known limits
 
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
-- **There is a very short gap between songs**, because the next one is only scheduled once the last one has ended.
 - **Opening a song downloads all of it**, as far as it fits in memory, even if only a few seconds are played.
 - **Requests can't carry custom headers.** Access control has to use cookies on the same origin, or addresses that need no headers.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
@@ -128,11 +130,10 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 ## What to do next
 
-1. **Gapless between songs.** Every song is 48 kHz with an exact length, and the next song's first chunk is already decoded, so `schedule` in `player.ts` can line it up like any other chunk. The position and the `track` event then have to follow what is heard.
-2. **A disk layer** under the two in `Loader`, invisible to the app. It keeps a record of the chunks it has by their hash, so it can skip the server. Its limit is to be an option, 256 MB by default.
-3. **Try it on an Android phone**, and check the silent switch and a phone call on an iPhone.
-4. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
-5. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
+1. **A disk layer** under the two in `Loader`, invisible to the app. It keeps a record of the chunks it has by their hash, so it can skip the server. Its limit is to be an option, 256 MB by default.
+2. **Try it on an Android phone**, and check the silent switch and a phone call on an iPhone.
+3. **Add a small test in real browsers.** Send its sound to a recorder or a silent output, not to the speakers.
+4. **Publish it, if wanted.** The package is still marked `private` in `package.json`, so it can't be published by accident.
 
 Ideas that were discussed and left for later:
 

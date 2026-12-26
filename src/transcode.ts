@@ -62,6 +62,27 @@ async function encode(parts: Float32Array[], channels: number, dir: string, file
   return { file, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
 }
 
+/**
+ * Makes up OVERLAP_SAMPLES of sound to go before the start or after the end of a song, by turning the song around that point.
+ * It joins on smoothly, so a song that starts or ends in the middle of a sound is still accurate there, and can follow another.
+ */
+function continuation(samples: Float32Array, channels: number, side: 'before' | 'after') {
+  const made = new Float32Array(OVERLAP_SAMPLES * channels), last = samples.length / channels - 1;
+  for (let i = 0; i < OVERLAP_SAMPLES; i++) {
+    const away = Math.min(i + 1, last);
+    const [edge, from, to] = side === 'before' ? [0, away, OVERLAP_SAMPLES - 1 - i] : [last, last - away, i];
+    for (let c = 0; c < channels; c++) made[to * channels + c] = 2 * samples[edge * channels + c]! - samples[from * channels + c]!;
+  }
+  return made;
+}
+
+function concat(...parts: Float32Array[]) {
+  const all = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) { all.set(part, at); at += part.length; }
+  return all;
+}
+
 /** Lowest, highest and average loudness of one channel, for every POINT samples. */
 function measure(samples: Float32Array, channels: number, channel: number) {
   const length = samples.length / channels, size = Math.ceil(length / POINT);
@@ -98,7 +119,11 @@ export async function makeChunks(
   async function write(next: Float32Array) {
     if (!current) return;
     if (encoding.length >= ENCODERS) await encoding.shift();
-    const job = encode([before, current, next.subarray(0, overlap)], channels, dir, `${chunks.length}.mp3`);
+    if (!before.length) before = continuation(current, channels, 'before');
+    let after = next.subarray(0, overlap);
+    // The song ends within the overlap.
+    if (after.length < overlap) after = concat(after, continuation(concat(before, current, next), channels, 'after')).subarray(0, overlap);
+    const job = encode([before, current, after], channels, dir, `${chunks.length}.mp3`);
     job.catch(() => {}); // Reported where it is awaited, which may be a little later.
     encoding.push(job);
     chunks.push(job);
@@ -120,7 +145,7 @@ export async function makeChunks(
   if (!totalSamples) throw new UnreadableAudio('The file has no sound in it.');
 
   const manifest: Manifest = {
-    version: 3, sampleRate: RATE, channels, totalSamples, chunkSamples: CHUNK_SAMPLES, overlapSamples: OVERLAP_SAMPLES,
+    version: 4, sampleRate: RATE, channels, totalSamples, chunkSamples: CHUNK_SAMPLES, overlapSamples: OVERLAP_SAMPLES,
     chunks: await Promise.all(chunks),
   };
   if (waveform) {

@@ -1,6 +1,6 @@
 /** Describes a song that was cut into chunks. The server writes it and the player reads it. */
 export type Manifest = {
-  version: 3;
+  version: 4;
   /** Samples per second, in every chunk. Counts of samples below are per channel. */
   sampleRate: number;
   channels: number;
@@ -8,8 +8,8 @@ export type Manifest = {
   /** Chunk n starts at exactly n * chunkSamples. All are this long except the last. */
   chunkSamples: number;
   /**
-   * Every file also has this much of the song before and after its chunk, except where the song starts or ends.
-   * Compression is least accurate at the edges of a file, so the player leaves those parts out.
+   * Every file also has this much sound before and after its chunk: more of the song or, where the song starts or ends,
+   * a made-up continuation of it. Compression is least accurate at the edges of a file, so the player leaves those parts out.
    */
   overlapSamples: number;
   chunks: Chunk[];

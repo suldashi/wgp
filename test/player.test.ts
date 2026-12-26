@@ -7,7 +7,7 @@ const RATE = 1000, CHUNK = 10_000, OVERLAP = 100, TOTAL = 45_000;
 /** Files of 1000 bytes. Decoded, a chunk is 40,800. */
 const chunks = (count: number) => Array.from({ length: count }, (_, n) => ({ file: `${n}.mp3`, bytes: 1000, sha256: '' }));
 const manifest: Manifest = {
-  version: 3, sampleRate: RATE, channels: 1, totalSamples: TOTAL, chunkSamples: CHUNK, overlapSamples: OVERLAP,
+  version: 4, sampleRate: RATE, channels: 1, totalSamples: TOTAL, chunkSamples: CHUNK, overlapSamples: OVERLAP,
   chunks: chunks(5),
 };
 
@@ -25,8 +25,8 @@ class FakeContext {
   async close() { this.state = 'closed'; }
   async decodeAudioData(data: { song: string; chunk: number }) {
     if (damaged.has(data.chunk)) throw new Error('damaged');
-    const start = Math.max(0, data.chunk * CHUNK - OVERLAP);
-    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(TOTAL, (data.chunk + 1) * CHUNK + OVERLAP) - start };
+    const start = data.chunk * CHUNK;
+    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP };
   }
   createGain() {
     const none = () => {};
@@ -38,7 +38,7 @@ class FakeContext {
       buffer: null as unknown as { song: string; chunk: number }, connect() {}, disconnect() {},
       start(at: number, offset: number) { 
         // Counted from the start of the chunk, which is not where its file starts.
-        started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - (this.buffer.chunk ? OVERLAP : 0)) / RATE });
+        started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - OVERLAP) / RATE });
        },
       stop(at: number) { entry.stopped = at; },
     };
@@ -64,7 +64,8 @@ beforeEach(() => {
     const url = new URL(input, 'http://x/song/'), [song, name] = url.pathname.split('/').slice(-2) as [string, string];
     asked.push(name);
     if (name.endsWith('.mp3')) files.push(song + parseInt(name));
-    if (held.has(name)) await new Promise<void>(resolve => held.set(name, resolve));
+    const key = held.has(name) ? name : `${song}/${name}`;
+    if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
     return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => song === 'b' ? short : manifest, arrayBuffer: async () => ({ song, chunk: parseInt(name), slice() { return this; } }) };
   });
 });
@@ -440,4 +441,64 @@ test('with hardly any memory it keeps the current chunk and the next', async () 
   await pass(106_000);
   assert.deepEqual([player.track, player.position], [2, player.duration]);
   assert.deepEqual(states, ['playing', 'paused']);
+});
+
+test('songs follow each other to the sample, and the track changes when you hear it', async () => {
+  const { player, states } = await open(playlist), changes: number[] = [];
+  player.on('track', () => changes.push(now));
+  await pass(1000);
+  player.play();
+  context.baseLatency = .2;
+  await pass(44_000);
+  assert.ok(started.some(s => s.song === 'b'), 'lined up before the first song ends');
+  assert.equal(player.track, 0);
+  await pass(62_000);
+  const zero = started[0]!.at, times = started.map(s => [s.song + s.chunk, Math.round((s.at - zero) * 1e6) / 1e6, s.offset]);
+  assert.deepEqual(times, [
+    ['a0', 0, 0], ['a1', 10, 0], ['a2', 20, 0], ['a3', 30, 0], ['a4', 40, 0],
+    ['b0', 45, 0], ['b1', 55, 0], ['c0', 60, 0], ['c1', 70, 0], ['c2', 80, 0], ['c3', 90, 0], ['c4', 100, 0],
+  ]);
+  changes.forEach((at, n) => {
+    const late = at - (zero + [45, 60][n]!) * 1000 - 200;
+    assert.ok(late >= -1e-6 && late <= 50, `track change ${n} is ${late} ms late`);
+  });
+  assert.equal(changes.length, 2);
+  assert.deepEqual(states, ['playing', 'paused']);
+  assert.deepEqual([player.track, player.position], [2, player.duration]);
+});
+
+test('pausing or changing songs right after the next one began', async () => {
+  const { player } = await open(playlist), tracks: number[][] = [];
+  player.on('track', ({ from, to }) => tracks.push([from, to]));
+  await pass(1000);
+  player.seek(44_000);
+  player.play();
+  await pass(500);
+  now += 560; // past the end, but no tick has seen it yet
+  assert.ok(player.position <= player.duration);
+  player.pause();
+  assert.equal(player.track, 1);
+  assert.ok(player.position > 0 && player.position < 50, `at ${player.position}`);
+  player.play();
+  await pass(100);
+  assert.ok(started.some(s => s.song === 'b' && s.offset > 0), 'goes on in the second song');
+  assert.equal(player.state, 'playing');
+  player.select(0);
+  await pass(100);
+  assert.deepEqual(tracks, [[0, 1], [1, 0]]);
+});
+
+test('a next song that is late starts as soon as it is there', async () => {
+  held.set('b/0.mp3', () => {});
+  const { player, states } = await open(playlist);
+  await pass(100);
+  player.seek(43_000);
+  player.play();
+  await pass(3000);
+  assert.deepEqual([player.track, player.state, player.position], [1, 'buffering', 0]);
+  held.get('b/0.mp3')!();
+  await pass(1000);
+  assert.deepEqual([player.track, player.state], [1, 'playing']);
+  assert.ok(player.position > 800 && player.position < 1000);
+  assert.deepEqual(states, ['buffering', 'playing', 'buffering', 'playing']);
 });

@@ -79,7 +79,7 @@ for (const n of new Set([0, 1, chunks.length - 1])) {
   if (!chunks[n]) continue;
   const data = await (await fetch(`/song/0/${chunks[n].file}`)).arrayBuffer(), started = performance.now();
   try {
-    const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples, (n + 1) * chunkSamples + overlapSamples) - Math.max(0, n * chunkSamples - overlapSamples);
+    const { length } = await context.decodeAudioData(data), expected = Math.min(totalSamples - n * chunkSamples, chunkSamples) + 2 * overlapSamples;
     log(`${chunks[n].file}: ${length === expected ? 'exact length' : `WRONG LENGTH by ${length - expected} samples`}, decoded in ${Math.round(performance.now() - started)} ms`);
   } catch (error) { log(`${chunks[n].file}: CAN'T DECODE. ${error}`); }
 }

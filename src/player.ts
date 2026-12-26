@@ -49,9 +49,12 @@ export class Player {
   private current: State = 'paused';
   private closed = false;
   private timer: ReturnType<typeof setInterval> | undefined;
-  /** The sample we're at, or where the current run or wind began. */
+  /** The sample we're at, or where the current run or wind began. Below 0 if the run began in an earlier song. */
   private at = 0;
-  /** What is playing: it began at `startedAt` on the audio clock, and is scheduled up to the sample `end`. */
+  /**
+   * What is playing: it began at `startedAt` on the audio clock, and is scheduled up to the sample `end`.
+   * That is counted from the start of the current song, and can be in a later one.
+   */
   private run: { sound: Run; startedAt: number; end: number } | null = null;
   private winding: { rate: number; since: number; resume: boolean } | null = null;
   private snippetAt = -Infinity;
@@ -192,8 +195,8 @@ export class Player {
   // --- Playlist
 
   private change(to: number, play: boolean) {
-    const from = this.index;
     this.halt();
+    const from = this.index;
     this.index = to;
     this.move(0);
     if (play) this.start();
@@ -201,7 +204,19 @@ export class Player {
     if (to !== from) this.emit('track', { from, to });
   }
 
-  /** The song is over: on to the next one, if there is one. */
+  /** Catches up with what you are hearing, if that is the next song by now. */
+  private follow() {
+    while (this.run && this.run.end > this.manifest.totalSamples && this.heard() >= this.manifest.totalSamples) {
+      const from = this.index, { totalSamples } = this.manifest;
+      // The same moments, counted from the start of the next song.
+      this.at -= totalSamples;
+      this.run.end -= totalSamples;
+      this.index++;
+      this.emit('track', { from, to: this.index });
+    }
+  }
+
+  /** The song is over, and the next one wasn't ready in time to follow on from it. */
   private ended() {
     if (this.index + 1 < this.tracks.length) this.change(this.index + 1, true);
     else this.pause();
@@ -211,11 +226,7 @@ export class Player {
 
   private sample() {
     const { totalSamples, sampleRate } = this.manifest;
-    if (this.run) {
-      // Sound reaches the speakers a little after its time on the audio clock.
-      const heard = this.context.currentTime - (this.context.outputLatency || this.context.baseLatency || 0);
-      return Math.min(this.run.end, this.at + Math.max(0, heard - this.run.startedAt) * sampleRate);
-    }
+    if (this.run) return Math.max(0, Math.min(totalSamples, this.heard()));
     if (this.winding) {
       const moved = (performance.now() - this.winding.since) / 1000 * this.winding.rate * sampleRate;
       return Math.min(totalSamples, Math.max(0, this.at + moved));
@@ -223,16 +234,24 @@ export class Player {
     return this.at;
   }
 
-  private chunkOf(sample: number) {
-    return Math.min(this.manifest.chunks.length - 1, Math.floor(sample / this.manifest.chunkSamples));
+  /** What you are hearing of the run. Past the end of the song if that is in the next one. */
+  private heard() {
+    const { startedAt, end } = this.run!;
+    // Sound reaches the speakers a little after its time on the audio clock.
+    const time = this.context.currentTime - (this.context.outputLatency || this.context.baseLatency || 0);
+    return Math.min(end, this.at + Math.max(0, time - startedAt) * this.manifest.sampleRate);
   }
 
-  /** The number the loader knows a chunk of this song by. */
-  private numberOf(chunk: number) { return this.loader.first[this.index]! + chunk; }
+  private chunkOf(sample: number, { chunks, chunkSamples } = this.manifest) {
+    return Math.min(chunks.length - 1, Math.floor(sample / chunkSamples));
+  }
 
-  /** The sample a chunk's file begins with, which is a little before the chunk itself. */
-  private fileStart(chunk: number) {
-    return Math.max(0, chunk * this.manifest.chunkSamples - this.manifest.overlapSamples);
+  /** The number the loader knows a chunk by. */
+  private numberOf(chunk: number, track = this.index) { return this.loader.first[track]! + chunk; }
+
+  /** The sample a chunk's file begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
+  private fileStart(chunk: number, { chunkSamples, overlapSamples } = this.manifest) {
+    return chunk * chunkSamples - overlapSamples;
   }
 
   private move(ms: number) {
@@ -245,6 +264,7 @@ export class Player {
 
   /** Silences everything and stays where it is. The caller decides which state comes next. */
   private halt() {
+    this.follow();
     this.at = Math.round(this.sample());
     this.run?.sound.stop();
     this.run = this.winding = null;
@@ -265,21 +285,29 @@ export class Player {
     this.go('playing');
   }
 
-  /** Lines up every chunk that is ready, each starting on the sample after the one before. */
+  /** Lines up every chunk that is ready, each starting on the sample after the one before, on into the next songs. */
   private schedule() {
-    const run = this.run!, { totalSamples, chunkSamples, sampleRate } = this.manifest;
-    while (run.end < totalSamples) {
-      const chunk = this.chunkOf(run.end), buffer = this.loader.get(this.numberOf(chunk)), first = this.fileStart(chunk);
-      if (!buffer) return;
-      const end = Math.min(totalSamples, (chunk + 1) * chunkSamples);
-      run.sound.add(buffer, this.timeOf(run.end), run.end - first, end - first);
-      run.end = end;
+    const run = this.run!;
+    // Where each song starts, counted from the start of the current one.
+    let start = 0;
+    for (let track = this.index; track < this.tracks.length; track++) {
+      const song = this.tracks[track]!, { totalSamples, chunkSamples } = song;
+      while (run.end < start + totalSamples) {
+        const from = run.end - start, chunk = this.chunkOf(from, song), buffer = this.loader.get(this.numberOf(chunk, track));
+        // Too late happens at the end of a song, while its last bit is still on its way to the speakers.
+        if (!buffer || this.timeOf(run.end) < this.context.currentTime) return;
+        const first = this.fileStart(chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
+        run.sound.add(buffer, this.timeOf(run.end), from - first, to - first);
+        run.end = start + to;
+      }
+      start += totalSamples;
     }
   }
 
   private timeOf(sample: number) { return this.run!.startedAt + (sample - this.at) / this.manifest.sampleRate; }
 
   private tick() {
+    this.follow();
     const { totalSamples } = this.manifest, sample = this.sample();
     this.loader.focus(this.numberOf(this.chunkOf(sample)));
     if (this.winding) {
