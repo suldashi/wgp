@@ -1,3 +1,5 @@
+import { after } from './beat.ts';
+
 const DAY = 24 * 60 * 60 * 1000;
 /** Browsers sometimes never answer. Playing shouldn't wait for that. */
 const OPEN_WITHIN = 1000, READ_WITHIN = 2000;
@@ -33,9 +35,9 @@ function transact<T>(db: IDBDatabase, mode: IDBTransactionMode, act: (files: IDB
 
 /** Null if it takes too long. */
 function within<T>(ms: number, promise: Promise<T>) {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  let stop: () => void;
+  const timeout = new Promise<null>(resolve => { stop = after(ms, () => resolve(null)); });
+  return Promise.race([promise, timeout]).finally(() => stop());
 }
 
 /** Forgets every file that any player on this site has stored. */

@@ -1,3 +1,4 @@
+import { Beat } from './beat.ts';
 import { Clock } from './clock.ts';
 import { clearDisk, Disk } from './disk.ts';
 import { Loader, loadSongs, type Piece, type Song } from './loader.ts';
@@ -75,6 +76,8 @@ export class Player {
   /** Belongs to the app, so we never close it. */
   private context: AudioContext;
   private clock: Clock;
+  /** Does what `timer` does, but less often, for when the tab is hidden and the timer is held back. */
+  private beat: Beat;
   private fetch: Fetch;
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
@@ -125,6 +128,7 @@ export class Player {
     if (context.state === 'closed') throw new Error('The AudioContext is closed.');
     this.context = context;
     this.clock = new Clock(context);
+    this.beat = new Beat(context, () => this.tick());
     this.songs = songs;
     this.fetch = fetch;
     // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
@@ -308,6 +312,8 @@ export class Player {
     this.current = to;
     clearInterval(this.timer);
     if (to === 'playing' || to === 'winding') this.timer = setInterval(() => this.tick(), TICK);
+    if (to === 'playing' || to === 'winding' || to === 'buffering') this.beat.start();
+    else this.beat.stop();
     this.emit('state', { from, to });
   }
 

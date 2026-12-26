@@ -186,12 +186,16 @@ If an `on` callback of yours throws, the player carries on, and the error shows 
 
 If playback needs a part of the song that is missing on the server (404 or 410) or damaged, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
 
+### In the background
+
+Songs play on in a hidden tab, one after the other, even at volume 0. Browsers hold back timers there, so while it isn't standing still the player also plays a silent sound every second, straight to the context's `destination`, and does its work when that ends. This can't help when the browser stops the page or the `AudioContext`, as phones may do.
+
 ### A bad connection
 
 The player deals with this by itself, so nobody has to reload the page. If the connection is slow, stalls or goes away, or the server has trouble, the state is `buffering` for as long as it takes. The player keeps trying, and then goes on from the same place.
 
 - **Pace:** it tries again after about 1 second, then 2, 4, 8 and 16, and then every 30. If the server sends `Retry-After`, it waits that long, but at most 5 minutes. From another origin, the player only sees that header if the server lists it in `Access-Control-Expose-Headers`.
-- **Right away:** when the browser is back online, or when you call `play` or `seek` while it is `buffering`.
+- **Right away:** when the browser is back online, the tab is shown again, or when you call `play` or `seek` while it is `buffering`.
 - **No `error`:** that only fires when playback stops. The console gets one warning with the reason, once per interruption, which helps to find a mistake in your own `fetch` or an expired login. To tell the listener about the connection, wait until it has been `buffering` for a while:
 
   ```ts

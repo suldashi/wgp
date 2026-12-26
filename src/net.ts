@@ -1,3 +1,5 @@
+import { after } from './beat.ts';
+
 /** A download that gets no data for this long is given up. One that is only slow is left alone. In milliseconds, like the others. */
 const STALLED = 10_000;
 /** For a response that can't be followed as it arrives, which only apps make: all of it has to be there within this. */
@@ -37,13 +39,13 @@ export function retryDelay(retries: number) {
  */
 export async function download(fetch: Fetch, url: string | URL, signal: AbortSignal, options: RequestInit = {}) {
   const request = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined, over = false, stop!: (reason: unknown) => void;
+  let relax = () => {}, over = false, stop!: (reason: unknown) => void;
   // Doesn't count on `fetch` to listen to the signal, because the app's own may not.
   const stopped = new Promise<never>((_, reject) => { stop = reject; });
   const cancel = () => stop(signal.reason);
   const expect = (within: number) => {
-    clearTimeout(timer);
-    if (!over) timer = setTimeout(() => stop(new Error(`No data for ${within / 1000} seconds from ${url}`)), within);
+    relax();
+    if (!over) relax = after(within, () => stop(new Error(`No data for ${within / 1000} seconds from ${url}`)));
   };
 
   const read = async () => {
@@ -75,7 +77,7 @@ export async function download(fetch: Fetch, url: string | URL, signal: AbortSig
     return await Promise.race([stopped, signal.aborted ? stopped : read()]);
   } finally {
     over = true;
-    clearTimeout(timer);
+    relax();
     signal.removeEventListener('abort', cancel);
     // Lets go of the connection if there is more to come. After a whole file this does nothing.
     request.abort();
@@ -85,8 +87,8 @@ export async function download(fetch: Fetch, url: string | URL, signal: AbortSig
 /** Rejects as soon as `signal` says so. */
 export function sleep(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, ms);
+    const stop = after(ms, () => { signal.removeEventListener('abort', cancel); resolve(); });
+    const cancel = () => { stop(); reject(signal.reason); };
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
   });

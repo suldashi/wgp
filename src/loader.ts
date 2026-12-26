@@ -1,3 +1,4 @@
+import { after } from './beat.ts';
 import type { Disk } from './disk.ts';
 import type { Chunk, Manifest } from './manifest.ts';
 import { download, type Fetch, Refused, retryDelay, sleep } from './net.ts';
@@ -85,7 +86,7 @@ export class Loader {
   private downloads = new Map<Piece, AbortController>();
   private decoded = new Map<Piece, AudioBuffer>();
   private decoding = new Set<Piece>();
-  /** Left alone until `retry` goes off, or the browser is back online. */
+  /** Left alone until `retry` goes off, the browser is back online or the tab is shown again. */
   private failures = new Set<Piece>();
   /** Failed before, and hasn't been decoded since. */
   private tried = new Set<Piece>();
@@ -95,7 +96,8 @@ export class Loader {
   private suspect = new Set<Piece>();
   /** Missing or damaged for good. Left alone until `need` asks for it. */
   private gone = new Set<Piece>();
-  private retry: ReturnType<typeof setTimeout> | undefined;
+  /** Cancels the next try, if there is one. */
+  private retry: (() => void) | undefined;
   private retryAt = 0;
   /** In a row, since something was downloaded. */
   private retries = 0;
@@ -111,7 +113,8 @@ export class Loader {
     this.disk = disk;
     this.fetch = fetch;
     // Only exists in browsers.
-    globalThis.addEventListener?.('online', this.online);
+    globalThis.addEventListener?.('online', this.hurry);
+    globalThis.document?.addEventListener('visibilitychange', this.shown);
   }
 
   get(piece: Piece) { return this.decoded.get(piece); }
@@ -159,8 +162,9 @@ export class Loader {
 
   close() {
     this.closed = true;
-    clearTimeout(this.retry);
-    globalThis.removeEventListener?.('online', this.online);
+    this.retry?.();
+    globalThis.removeEventListener?.('online', this.hurry);
+    globalThis.document?.removeEventListener('visibilitychange', this.shown);
     for (const request of this.downloads.values()) request.abort();
     this.files.clear();
     this.decoded.clear();
@@ -319,22 +323,25 @@ export class Loader {
   /** Makes sure there is a next try for what failed. One that is already coming can only be moved forward. */
   private schedule(wait = retryDelay(this.retries)) {
     const now = performance.now(), at = Math.max(this.holdUntil, now + wait);
-    if (this.retry !== undefined && this.retryAt <= at) return;
-    clearTimeout(this.retry);
+    if (this.retry && this.retryAt <= at) return;
+    this.retry?.();
     this.retryAt = at;
-    this.retry = setTimeout(() => { this.retries++; this.again(); }, at - now);
+    this.retry = after(at - now, () => { this.retries++; this.again(); });
   }
 
   private again() {
-    clearTimeout(this.retry);
+    this.retry?.();
     this.retry = undefined;
     if (performance.now() < this.holdUntil) return this.schedule(0);
     this.failures.clear();
     this.work();
   }
 
-  private online = () => {
+  /** This is a good moment to try again. */
+  private hurry = () => {
     this.retries = 0;
     if (this.failures.size) this.again();
   };
+
+  private shown = () => { if (!document.hidden) this.hurry(); };
 }

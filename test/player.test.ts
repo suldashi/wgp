@@ -38,6 +38,11 @@ class FakeContext extends EventTarget {
     const none = () => {};
     return { context: this, gain: { value: 1, setValueAtTime: none, linearRampToValueAtTime: none, cancelScheduledValues: none }, connect(to: unknown) { links.push([this, to]); } };
   }
+  /** Only used for the beat, which has to be silent. */
+  createConstantSource() {
+    const source = { offset: { value: 1 }, onended: null as (() => void) | null, connect(to: unknown) { assert.deepEqual([to, source.offset.value], [context.destination, 0]); }, disconnect() {}, start() {}, stop(at: number) { beats.push({ at, source }); } };
+    return source;
+  }
   createBufferSource() {
     let entry: Started;
     return {
@@ -54,8 +59,9 @@ class FakeContext extends EventTarget {
 /** Lets time pass in small steps, with everything that was waiting. */
 async function pass(ms: number) {
   for (let done = 0; done < ms; done += 25) {
-    mock.timers.tick(25);
+    if (!asleep) mock.timers.tick(25);
     now += 25;
+    if (context?.state === 'running') for (const beat of beats.filter(({ at }) => at <= now / 1000)) { beats.splice(beats.indexOf(beat), 1); beat.source.onended?.(); }
     await new Promise(resolve => setImmediate(resolve));
   }
 }
@@ -67,6 +73,10 @@ let cut = new Set<string>();
 let retryAfter = '';
 /** Of every request, next to `asked`. */
 let askedAt: number[] = [], caches: unknown[] = [];
+/** Timers don't go off at all, which is worse than in any hidden tab. */
+let asleep = false;
+let beats: { at: number; source: { onended: (() => void) | null } }[] = [];
+const players: Player[] = [];
 /** Every connection between two nodes. */
 let links: [unknown, unknown][] = [];
 let now = 0;
@@ -74,6 +84,7 @@ let now = 0;
 let rate = RATE;
 
 beforeEach(() => {
+  asleep = false; beats = [];
   started = []; links = []; extra = 0; cut = new Set(); retryAfter = ''; askedAt = []; caches = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
@@ -91,12 +102,16 @@ beforeEach(() => {
       : { song, chunk: parseInt(name), byteLength: cut.has(name) ? 600 : 1000, slice() { return this; } } };
   });
 });
-afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
+afterEach(() => {
+  // Or a later test would wake them up.
+  for (const player of players.splice(0)) player.close();
+  mock.timers.reset(); mock.restoreAll(); });
 
 const newContext = (sampleRate = RATE) => new FakeContext({ sampleRate }) as unknown as AudioContext;
 
 async function open(urls: string | string[] = 'manifest.json', options?: PlayerOptions) {
   const player = await Player.open(newContext(), urls, options), states: string[] = [];
+  players.push(player);
   player.on('state', ({ to }) => states.push(to));
   return { player, states };
 }
@@ -1153,4 +1168,58 @@ test('says once why it is waiting, and again the next time', async () => {
   player.play();
   await pass(10_000);
   assert.equal(logged.callCount(), 2);
+});
+
+// --- A hidden tab
+
+test('plays on without a gap when timers are held back, from one song into the next', async () => {
+  const { player, states } = await open(playlist);
+  await pass(1000);
+  player.play();
+  asleep = true;
+  await pass(107_000);
+  const sounds = started.map(s => [s.song, s.chunk]);
+  assert.deepEqual(sounds, [['a', 0], ['a', 1], ['a', 2], ['a', 3], ['a', 4], ['b', 0], ['b', 1], ['c', 0], ['c', 1], ['c', 2], ['c', 3], ['c', 4]]);
+  assert.deepEqual(states, ['playing', 'paused']);
+  assert.deepEqual([player.track, player.position], [2, player.duration]);
+  assert.ok(beats.every(beat => !beat.source.onended), 'no beat while it stands still');
+});
+
+test('notices a stall and tries again when timers are held back', async () => {
+  held.set('0.mp3', () => {});
+  const { player } = await open();
+  player.play();
+  asleep = true;
+  await pass(9000);
+  held.clear();
+  broken = everything();
+  await pass(3000);
+  assert.equal(times('0.mp3'), 2);
+  await pass(120_000);
+  const tries = askedAt.filter((_, n) => asked[n] === '0.mp3');
+  assert.ok(tries.at(-1)! - tries.at(-2)! <= 31_000);
+  broken.clear();
+  await pass(31_000);
+  assert.equal(player.state, 'playing');
+});
+
+test('tries again right away when the tab is shown', async () => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  Object.assign(globalThis, { document: page });
+  try {
+    broken = everything();
+    const { player } = await open();
+    player.play();
+    await pass(100_000);
+    broken.clear();
+    const { length } = asked;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(50);
+    assert.equal(asked.length, length, 'not when it is hidden');
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(50);
+    assert.equal(player.state, 'playing');
+    player.close();
+  } finally { Reflect.deleteProperty(globalThis, 'document'); }
 });

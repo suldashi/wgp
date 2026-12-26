@@ -32,6 +32,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
 | `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
 | `src/net.ts` | browser | Downloads one file, notices when that stalls, and says how long to wait before a retry |
+| `src/beat.ts` | browser | Keeps the player and its timeouts going in a hidden tab |
 | `src/clock.ts` | browser | Tells what you are hearing, without the jitter of the audio clock |
 | `src/disk.ts` | browser | Keeps files between visits |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
@@ -68,6 +69,12 @@ Measured over 6 s, the spread of `position` went from 13 to 0.4 ms in Chrome, 10
 
 Scheduling sound uses `currentTime` itself, which is exact for that.
 
+### In a hidden tab
+
+Browsers let timers go off only once a second in a hidden tab, and Chrome only once a minute after a while if there is nothing to hear, for example at volume 0. Only 20 to 30 seconds of sound are lined up, so the song had gaps. `Beat` plays a silent sound of a second again and again, and its `ended` event, which isn't held back, does what the 50 ms timer does. It also sets off the timeouts made with `after` that are overdue, so stalls and retries are in time too. It only runs while playing, buffering or winding.
+
+`ended` depends on the audio clock, so nothing happens while the context is suspended or the page is frozen. When the tab is shown again, the loader tries at once what had failed.
+
 ### Loading
 
 `Loader` has three layers for the whole playlist. Each has a list of what it wants, the most urgent first, made again whenever the playhead reaches another chunk or the playlist changes:
@@ -97,7 +104,7 @@ One bad chunk doesn't hold up the others:
 - **So is a file of the wrong size**, which was cut off or is something else, such as the login page of a Wi-Fi network.
 - **`Retry-After`** is respected, up to 5 minutes. Until then only a chunk that playback needs is asked for.
 - **After a 404 or 410**, or when a file can't be decoded twice, it stops asking.
-- **When playback reaches a chunk that failed**, it asks again right away, at most once a second. So do `play` and `seek` while buffering, and the browser's `online` event does it for everything.
+- **When playback reaches a chunk that failed**, it asks again right away, at most once a second. So do `play` and `seek` while buffering, and the browser's `online` event does it for everything, as does showing the tab again.
 - **While playback waits** the state stays `buffering`, and one `console.warn` says why, until it plays again. It only becomes `failed` for a chunk the loader gave up on, with an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
 
 Manifests are different, because the app is waiting for an answer. They are tried up to 4 times, four at a time, and then `open`, `add` or `setPlaylist` rejects.
@@ -139,6 +146,7 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 | Of the rest, only `fetch` can be injected | Apps have a reason to: sending headers. The timers, clocks, IndexedDB and `crypto` are the same everywhere, and `diskMB: 0` turns the disk off. |
 | One `output` node, not separate hooks before and after effects | Apps build their own chain behind it with plain Web Audio, and can tap that anywhere. It can be changed at any time, and the player needs no code for it. |
 | Temporary errors never stop the player | Nobody should have to reload the page after losing the connection. The price is that `error` doesn't fire during a long outage, so an app that wants to show one looks at how long the state is `buffering`. |
+| A silent sound as a timer, not a worker | A worker needs its own file or a `blob:` address, which a page's security policy can refuse. So does an `AudioWorklet`. |
 | The player holds the playlist | It needs to know what comes next to play songs without a gap. |
 
 The aim is the smallest version that works, so check before adding features or options.
