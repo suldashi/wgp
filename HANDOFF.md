@@ -135,7 +135,7 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 
 ### States
 
-`paused`, `playing`, `buffering`, `winding`, `failed` and `suspended`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
+`paused`, `playing`, `buffering`, `winding`, `scrubbing`, `failed` and `suspended`. The `NEXT` table in `player.ts` lists every allowed move, and any other move throws, because it means there is a bug in the player.
 
 `suspended` goes before all others: it is the state whenever the `AudioContext` isn't running. What to do afterwards is kept in `later`, which calls like `pause` and `seek` change meanwhile. The context tells about changes a little late, so the calls that depend on it look at `context.state` first, through `contextChanged`.
 

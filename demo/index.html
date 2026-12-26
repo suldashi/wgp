@@ -44,7 +44,7 @@ const player = window.player = await Player.open(context, await (await fetch('/p
 
 player.on('state', ({ from, to }) => {
   log(`${(player.position / 1000).toFixed(2)} s: ${from} → ${to}`);
-  $('toggle').textContent = to === 'playing' || to === 'buffering' ? 'Pause' : 'Play';
+  if (to !== 'winding' && to !== 'scrubbing') $('toggle').textContent = to === 'playing' || to === 'buffering' ? 'Pause' : 'Play';
 });
 player.on('track', ({ from, to }) => log(`Song ${from + 1} → song ${to + 1}`));
 player.on('error', error => log(`Error: ${error}`));
@@ -65,7 +65,8 @@ for (const [id, rate] of [['back', -4], ['forward', 4]]) {
 }
 let dragging = false;
 $('seek').oninput = () => { dragging = true; player.scrub(Number($('seek').value)); };
-$('seek').onchange = () => { dragging = false; };
+// There is no `change` if you let go exactly where you started.
+$('seek').onchange = $('seek').onpointerup = $('seek').onpointercancel = () => { dragging = false; player.endScrub(); };
 (function show() {
   $('time').textContent = `${(player.position / 1000).toFixed(2)} s`;
   $('seek').max = player.duration;

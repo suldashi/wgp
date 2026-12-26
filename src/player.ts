@@ -13,21 +13,26 @@ export type { Manifest };
  * - playing: you can hear the song
  * - buffering: will play as soon as the chunk it needs is there. Without a connection it keeps trying, for as long as it takes.
  * - winding: moving fast in either direction, until `wind(0)`
+ * - scrubbing: moving to wherever you drag, with a sliver of sound at each place, until `endScrub`
  * - failed: the chunk it needs is missing on the server, or damaged. `play` tries again, and going somewhere else plays on from there.
  * - suspended: the `AudioContext` isn't running, so there can be no sound. Once it runs, the player goes on with what it was doing,
  *   or with what it was asked to do since.
  */
-export type State = 'paused' | 'playing' | 'buffering' | 'winding' | 'failed' | 'suspended';
+export type State = 'paused' | 'playing' | 'buffering' | 'winding' | 'scrubbing' | 'failed' | 'suspended';
 
 /** Where each state can go. Anything else is a bug in the player. */
 const NEXT: Record<State, State[]> = {
-  paused: ['playing', 'buffering', 'winding', 'suspended'],
-  playing: ['paused', 'buffering', 'winding', 'suspended'],
-  buffering: ['paused', 'playing', 'winding', 'failed', 'suspended'],
-  winding: ['paused', 'playing', 'buffering', 'suspended'],
-  failed: ['paused', 'playing', 'buffering', 'winding', 'suspended'],
-  suspended: ['paused', 'playing', 'buffering', 'winding'],
+  paused: ['playing', 'buffering', 'winding', 'scrubbing', 'suspended'],
+  playing: ['paused', 'buffering', 'winding', 'scrubbing', 'suspended'],
+  buffering: ['paused', 'playing', 'winding', 'scrubbing', 'failed', 'suspended'],
+  winding: ['paused', 'playing', 'buffering', 'scrubbing', 'suspended'],
+  scrubbing: ['paused', 'playing', 'buffering', 'winding', 'suspended'],
+  failed: ['paused', 'playing', 'buffering', 'winding', 'scrubbing', 'suspended'],
+  suspended: ['paused', 'playing', 'buffering', 'winding', 'scrubbing'],
 };
+
+/** What to do once the context runs. A `rate` of 0 means it won't be winding. */
+const NOTHING = { play: false, rate: 0, scrubbing: false };
 
 export type PlayerEvents = {
   state: { from: State; to: State };
@@ -85,8 +90,8 @@ export class Player {
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
   private current: State = 'paused';
-  /** What to go on with after `suspended`. A `rate` of 0 means it won't be winding. */
-  private later = { play: false, rate: 0 };
+  /** What to go on with after `suspended`. */
+  private later = { ...NOTHING };
   private closed = false;
   /** Said why it is waiting, which is enough until it plays again. */
   private warned = false;
@@ -101,6 +106,7 @@ export class Player {
    */
   private run: { sound: Run; startedAt: number; end: number } | null = null;
   private winding: { rate: number; since: number; resume: boolean } | null = null;
+  private scrubbing: { resume: boolean } | null = null;
   /** The last one, which may still sound. */
   private lastSnippet: Run | undefined;
   private snippetAt = -Infinity;
@@ -167,7 +173,7 @@ export class Player {
     return () => { this.listeners[event].delete(listener); };
   }
 
-  /** Browsers only allow sound after a click or tap, so call this from one the first time. While buffering, it tries again right away. At the end of a song it goes on with the next, or starts the last one over. */
+  /** Browsers only allow sound after a click or tap, so call this from one the first time. While buffering, it tries again right away. At the end of a song it goes on with the next, or starts the last one over. Ends scrubbing, but not winding. */
   play() {
     this.contextChanged();
     if (this.closed || this.current === 'playing') return;
@@ -177,6 +183,7 @@ export class Player {
     if (this.at >= this.song.totalSamples && this.index === this.songs.length - 1) this.at = 0;
     if (this.current === 'suspended') {
       this.later.play = true;
+      this.later.scrubbing = false;
       return this.unlock();
     }
     this.start();
@@ -187,7 +194,7 @@ export class Player {
     this.stand();
   }
 
-  /** Keeps playing if it was playing, also before winding, which this ends. */
+  /** Keeps playing if it was playing, also before winding or scrubbing, which this ends. */
   seek(ms: number) {
     if (!this.canMove() || isNaN(ms)) return;
     const resume = this.wantsToPlay();
@@ -273,7 +280,10 @@ export class Player {
     if (!this.canMove() || !isFinite(rate)) return;
     if (this.current === 'suspended') {
       this.later.rate = rate;
-      if (rate) this.unlock();
+      if (rate) {
+        this.later.scrubbing = false;
+        this.unlock();
+      }
       return;
     }
     const resume = this.wantsToPlay();
@@ -286,15 +296,32 @@ export class Player {
     this.startWinding(rate, resume);
   }
 
-  /** Pauses, moves there and plays a sliver of sound, so dragging lets you hear the song go by. */
+  /** Moves there, plays a sliver of sound and stays, so dragging lets you hear the song go by. Call `endScrub` when you let go. */
   scrub(ms: number) {
     if (!this.canMove() || isNaN(ms)) return;
+    const resume = this.wantsToPlay();
     this.halt();
     this.goTo(ms);
-    this.stand();
+    if (this.current === 'suspended') this.later = { ...NOTHING, play: resume, scrubbing: true };
+    else {
+      this.scrubbing = { resume };
+      this.go('scrubbing');
+    }
     this.snippetDue = true;
     this.unlock();
     this.snippet();
+  }
+
+  /** Goes back to what it was doing before `scrub`, from where you let go. Does nothing if it isn't scrubbing. */
+  endScrub() {
+    this.contextChanged();
+    if (this.current === 'suspended') { this.later.scrubbing = false; return; }
+    if (!this.scrubbing) return;
+    const { resume } = this.scrubbing;
+    this.scrubbing = null;
+    // The last snippet can still be on its way, so if it stays here you hear where you stopped.
+    if (resume) this.start();
+    else this.stand();
   }
 
   /** Leaves the context open. */
@@ -341,7 +368,7 @@ export class Player {
     if (state === 'closed') this.close();
     else if (state === 'running') this.recover();
     else if (this.current !== 'suspended') {
-      const later = { play: this.wantsToPlay(), rate: this.winding?.rate ?? 0 };
+      const later = { play: this.wantsToPlay(), rate: this.winding?.rate ?? 0, scrubbing: !!this.scrubbing };
       this.halt();
       this.later = later;
       this.go('suspended');
@@ -350,10 +377,15 @@ export class Player {
 
   private recover() {
     if (this.current !== 'suspended') return;
-    const { play, rate } = this.later;
-    this.later = { play: false, rate: 0 };
+    const { play, rate, scrubbing } = this.later;
+    this.later = { ...NOTHING };
     if (!this.songs.length) this.go('paused');
     else if (rate) this.startWinding(rate, play);
+    else if (scrubbing) {
+      this.scrubbing = { resume: play };
+      this.go('scrubbing');
+      this.snippet();
+    }
     else if (play) this.start();
     else {
       this.go('paused');
@@ -363,7 +395,7 @@ export class Player {
 
   /** Stands still. While suspended, that is for later. */
   private stand() {
-    if (this.current === 'suspended') this.later = { play: false, rate: 0 };
+    if (this.current === 'suspended') this.later = { ...NOTHING };
     else this.go('paused');
   }
 
@@ -379,9 +411,9 @@ export class Player {
     return !this.closed && this.songs.length > 0;
   }
 
-  /** Is it playing, or will it be after buffering, winding or being suspended? Or would it be, if a chunk hadn't failed? */
+  /** Is it playing, or will it be after buffering, winding, scrubbing or being suspended? Or would it be, if a chunk hadn't failed? */
   private wantsToPlay() {
-    return this.current === 'suspended' ? this.later.play : this.winding?.resume ?? ['playing', 'buffering', 'failed'].includes(this.current);
+    return this.current === 'suspended' ? this.later.play : (this.winding ?? this.scrubbing)?.resume ?? ['playing', 'buffering', 'failed'].includes(this.current);
   }
 
   // --- Playlist
@@ -500,14 +532,14 @@ export class Player {
     this.follow();
     this.at = Math.round(this.sample());
     this.run?.sound.stop();
-    this.run = this.winding = null;
+    this.run = this.winding = this.scrubbing = null;
     this.snippetDue = false;
     clearTimeout(this.snippetTimer);
   }
 
   /** Plays from where we are, or waits for the chunk that is needed. */
   private start() {
-    if (this.current === 'suspended' && this.context.state !== 'running') { this.later = { play: true, rate: 0 }; return; }
+    if (this.current === 'suspended' && this.context.state !== 'running') { this.later = { ...NOTHING, play: true }; return; }
     if (this.at >= this.song.totalSamples) return this.ended();
     this.snippetDue = false;
     const piece = this.piece(), rate = this.song.sampleRate;

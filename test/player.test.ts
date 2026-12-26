@@ -298,19 +298,60 @@ test('play goes on with a song that was added after the end', async () => {
   }
 });
 
-test('scrubbing pauses, and always sounds the place where you stop', async () => {
-  const { player } = await open();
+test('scrubbing always sounds the place where you stop, and then goes back to what it was doing', async () => {
+  const { player, states } = await open();
   await pass(100);
   player.play();
   await pass(100);
   started = [];
   for (const ms of [1000, 2000, 3000]) player.scrub(ms); // faster than snippets can follow
   await pass(100);
-  assert.equal(player.state, 'paused');
+  assert.deepEqual([player.state, player.position], ['scrubbing', 3000]);
   assert.equal(started.at(-1)!.offset, 3);
   player.scrub(44_000); // not loaded yet
   await pass(200);
   assert.deepEqual([started.at(-1)!.chunk, started.at(-1)!.offset], [4, 4]);
+  player.endScrub();
+  await pass(500);
+  assert.ok(Math.abs(player.position - 44_500) < 100, `${player.position}`);
+  player.endScrub(); // no longer scrubbing
+  assert.deepEqual(states, ['playing', 'scrubbing', 'playing']);
+
+  player.pause();
+  started = [];
+  player.scrub(1000);
+  player.scrub(2000);
+  player.endScrub(); // before it is decoded, so nothing was heard yet
+  await pass(200);
+  assert.deepEqual([player.state, player.position, started.map(s => s.offset)], ['paused', 2000, [2]]);
+});
+
+test('other calls end scrubbing, and know whether it was playing', async () => {
+  const cases: [string, (p: Player) => void, [State, number]][] = [
+    ['play', p => p.play(), ['playing', 0]],
+    ['pause', p => p.pause(), ['paused', 0]],
+    ['pause, and dragging on', p => { p.pause(); p.scrub(4000); p.endScrub(); }, ['paused', 0]],
+    ['play, and dragging on', p => { p.pause(); p.play(); p.scrub(4000); p.endScrub(); }, ['playing', 0]],
+    ['seek', p => p.seek(3000), ['playing', 0]],
+    ['next', p => p.next(), ['playing', 1]],
+    ['remove', p => p.remove(0), ['playing', 0]],
+    ['remove all', p => { p.remove(0); p.remove(0); }, ['paused', -1]],
+    ['wind and let go', p => { p.wind(4); p.wind(0); }, ['playing', 0]],
+    ['the end of a song', p => { p.scrub(p.duration); p.endScrub(); }, ['playing', 1]],
+  ];
+  for (const [name, act, [state, track]] of cases) {
+    const { player } = await open(['b/manifest.json', 'c/manifest.json']);
+    await pass(1000);
+    player.play();
+    await pass(100);
+    player.scrub(2000);
+    await pass(100);
+    act(player);
+    player.endScrub();
+    await pass(100);
+    assert.deepEqual([player.state, player.track], [state, track], name);
+    player.close();
+  }
 });
 
 test('scrubbing and winding before the browser allows sound don\'t pile up', async () => {
@@ -361,7 +402,10 @@ test('while suspended it remembers what it is asked, and does that later', async
     ['remove all', p => { p.remove(0); p.remove(0); }, ['paused', -1, 0]],
     ['wind', p => { p.pause(); p.wind(4); }, ['winding', 0, 2000]],
     ['wind and let go', p => { p.wind(4); p.wind(0); }, ['playing', 0, 2000]],
-    ['scrub', p => p.scrub(3000), ['paused', 0, 3000]],
+    ['scrub', p => p.scrub(3000), ['scrubbing', 0, 3000]],
+    ['scrub and let go', p => { p.scrub(3000); p.endScrub(); }, ['playing', 0, 3000]],
+    ['scrub, let go and pause', p => { p.scrub(3000); p.endScrub(); p.pause(); }, ['paused', 0, 3000]],
+    ['scrub and wind', p => { p.scrub(3000); p.wind(4); p.wind(0); }, ['playing', 0, 3000]],
   ];
   for (const [name, act, [state, track, position]] of cases) {
     const { player, states } = await open(['b/manifest.json', 'c/manifest.json']);
@@ -395,7 +439,12 @@ test('before the first click it is suspended, and only play, wind and scrub try 
   assert.equal(player.state, 'playing');
   blocked.stop();
   player.scrub(1000);
-  assert.equal(player.state, 'paused');
+  assert.equal(player.state, 'scrubbing');
+  blocked.stop(); // a call comes in halfway through a drag
+  await blocked.resume();
+  assert.equal(player.state, 'scrubbing');
+  player.endScrub();
+  assert.equal(player.state, 'playing', 'as before it');
   blocked.stop();
   player.wind(4);
   assert.equal(player.state, 'winding');
@@ -506,7 +555,7 @@ test('nothing happens after closing', async () => {
   player.play();
   await pass(100);
   player.close();
-  player.play(); player.seek(5); player.wind(4); player.scrub(5);
+  player.play(); player.seek(5); player.wind(4); player.scrub(5); player.endScrub();
   assert.equal(player.state, 'paused');
 });
 
