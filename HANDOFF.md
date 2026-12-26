@@ -38,7 +38,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
 | `demo/` | both | The test page and its server |
 
-The `README.md` shows the player's API. The host app handles everything else: accounts, uploads, storage, and who may hear a song.
+The `README.md` gives an overview of the API, and `docs/` has the details. The host app handles everything else: accounts, uploads, storage, and who may hear a song.
 
 ## How it works
 
@@ -205,7 +205,7 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 - **Songs stay on the device** until they expire or the app calls `Player.clearDisk()`. They are not encrypted.
 - **Song files are cached for good.** `openSongFile` marks them as never changing, so if you prepare a song again, put it at a new address.
 - **`npm test` uses a fake `AudioContext`.** What you hear is only tested by `npm run test:browser`, which has to be run separately. It doesn't cover Safari itself, phones, hidden tabs or bad connections.
-- **On iPhones**, the silent switch mutes the player. An app can change that for its whole page with `navigator.audioSession`, as the README explains, but this hasn't been tried here. An interruption such as a call should make the player `suspended` until it is over, which has only been tested with the fake `AudioContext`.
+- **On iPhones**, the silent switch mutes the player. An app can change that for its whole page with `navigator.audioSession`, as `docs/player.md` explains, but this hasn't been tried here. An interruption such as a call should make the player `suspended` until it is over, which has only been tested with the fake `AudioContext`.
 
 ## What to do next
 
