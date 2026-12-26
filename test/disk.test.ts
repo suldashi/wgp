@@ -156,3 +156,15 @@ test('a disk that is too small, or a file that isn\'t what it should be, isn\'t 
   assert.equal(disks[1]!.has(hash('a4')), false);
   larger.loader.close();
 });
+
+test('a disk that stops answering doesn\'t hold up playing', async () => {
+  const disk = await open(), [song] = songs(1);
+  await disk.put(hash('a0'), file('a0'));
+  const silent = () => ({}), store = { get: silent, put: silent, delete: silent };
+  Object.assign(disk, { db: { transaction: () => ({ objectStore: () => store }), close() {} } });
+  const { loader, pieces } = load(disk, [song!]);
+  await sleep(2100);
+  await until(() => !!loader.get(pieces[0]!));
+  assert.deepEqual(asked, ['a0']);
+  loader.close();
+});

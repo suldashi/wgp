@@ -3,7 +3,7 @@
 Plays songs in the browser from small chunks, so a long song never has to be decoded whole. It has no npm dependencies and knows nothing about the app around it.
 
 - `wgp/transcode` (Node.js, needs ffmpeg with libmp3lame): `makeChunks` cuts a song into MP3 chunks and writes `manifest.json` next to them. With `{ waveform: true }` as the last argument it also writes `waveform.bin`, for apps that draw the song.
-- `wgp/serve` (Node.js): `openSongFile` finds one of those files for your web server to send. Checking who may hear the song is up to you.
+- `wgp/serve` (Node.js): `openSongFile` finds one of those files for your web server to send. Send its stream with `pipeline` from `node:stream`, not `pipe`: the player often cancels downloads, and `pipe` would leave the file open each time. Checking who may hear the song is up to you.
 - `wgp/manifest`: the type of the manifest, which is all the two sides share.
 
 - `wgp` (browser): the player.
@@ -127,13 +127,18 @@ The player uses the browser's by default. You can pass your own, for example to 
 await Player.open(context, songs, {
   fetch: (url, options) => {
     const headers = new Headers(options?.headers);
-    headers.set('Authorization', `Bearer ${token}`);
+    // Only for your own server, see below.
+    if (new URL(String(url), location.href).origin === location.origin) headers.set('Authorization', `Bearer ${token}`);
     return fetch(url, { ...options, headers });
   },
 });
 ```
 
-Pass the `options` on, because the player uses them to cancel downloads. If it returns a response you made yourself, use absolute addresses for the manifests.
+- **Check the address before you add a secret.** The chunks are downloaded from next to the manifest. If your server redirects the manifest to another one, such as a CDN, or the manifest names files elsewhere, the player asks for the chunks there, with whatever your `fetch` adds. If your songs are on another server than the page, compare with that server's origin instead.
+- **Pass the `options` on**, because the player uses them to cancel downloads.
+- **It is called again for every retry**, so it can use a new token each time. If it throws, that counts as a bad connection: the player waits and tries again.
+
+If it returns a response you made yourself, use absolute addresses for the manifests.
 
 ## Visualisations and effects
 
@@ -179,9 +184,28 @@ if (player.state === 'suspended') tapToPlay.hidden = false; // no event for the 
 
 If an `on` callback of yours throws, the player carries on, and the error shows up as an uncaught one.
 
-If playback needs a part of the song that can't be loaded, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
+If playback needs a part of the song that is missing on the server (404 or 410) or damaged, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again, and `seek` can move past it.
 
-If a manifest can't be loaded there is no player yet, so `Player.open` rejects instead. One function can handle both:
+### A bad connection
+
+The player deals with this by itself, so nobody has to reload the page. If the connection is slow, stalls or goes away, or the server has trouble, the state is `buffering` for as long as it takes. The player keeps trying, and then goes on from the same place.
+
+- **Pace:** it tries again after about 1 second, then 2, 4, 8 and 16, and then every 30. If the server sends `Retry-After`, it waits that long, but at most 5 minutes. From another origin, the player only sees that header if the server lists it in `Access-Control-Expose-Headers`.
+- **Right away:** when the browser is back online, or when you call `play` or `seek` while it is `buffering`.
+- **No `error`:** that only fires when playback stops. The console gets one warning with the reason, once per interruption, which helps to find a mistake in your own `fetch` or an expired login. To tell the listener about the connection, wait until it has been `buffering` for a while:
+
+  ```ts
+  let timer;
+  player.on('state', ({ to }) => {
+    clearTimeout(timer);
+    trouble.hidden = true;
+    if (to === 'buffering') timer = setTimeout(() => { trouble.hidden = false; }, 5000);
+  });
+  ```
+
+An expired login (401 or 403) is tried again in the same way, so a `fetch` of your own can send a new token the next time.
+
+If a manifest can't be loaded there is no player yet, so `Player.open` rejects instead. Like `add` and `setPlaylist`, it first tries up to 4 times, which can take about 50 seconds for each manifest if the server never answers. It rejects at once if the server refuses. You can simply call it again. One function can handle both:
 
 ```ts
 const showError = error => {}; // tell the listener

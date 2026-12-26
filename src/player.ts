@@ -1,7 +1,8 @@
 import { Clock } from './clock.ts';
 import { clearDisk, Disk } from './disk.ts';
-import { type Fetch, Loader, loadSong, type Piece, type Song } from './loader.ts';
+import { Loader, loadSongs, type Piece, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
+import type { Fetch } from './net.ts';
 import { playSnippet, Run } from './output.ts';
 
 export type { Manifest };
@@ -9,9 +10,9 @@ export type { Manifest };
 /**
  * - paused: standing still, also at the end of the last song
  * - playing: you can hear the song
- * - buffering: will play as soon as the chunk it needs is there
+ * - buffering: will play as soon as the chunk it needs is there. Without a connection it keeps trying, for as long as it takes.
  * - winding: moving fast in either direction, until `wind(0)`
- * - failed: the chunk it needs couldn't be loaded. `play` tries again.
+ * - failed: the chunk it needs is missing on the server, or damaged. `play` tries again.
  * - suspended: the `AudioContext` isn't running, so there can be no sound. Once it runs, the player goes on with what it was doing,
  *   or with what it was asked to do since.
  */
@@ -33,7 +34,7 @@ export type PlayerEvents = {
   track: { from: number; to: number };
   /** `tracks` changed, and maybe the place of the current song in it. */
   playlist: void;
-  /** Playback stopped because part of the song couldn't be loaded, or there is nothing to play. Goes to console.error if nobody listens. */
+  /** Playback stopped because part of the song is missing or damaged, or there is nothing to play. Goes to console.error if nobody listens. */
   error: unknown;
 };
 
@@ -56,10 +57,6 @@ const START_DELAY = .02, TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
  * Safari doesn't: it gives everything in the file, so the sound would be 12 ms late.
  */
 const ENCODER_DELAY = 576;
-
-function loadSongs(manifestUrls: string | string[], fetch: Fetch) {
-  return Promise.all([manifestUrls].flat().map(url => loadSong(url, fetch)));
-}
 
 /** Plays songs from their chunks, one after the other. Times are in milliseconds within the current song, and always mean what you are hearing. */
 export class Player {
@@ -85,6 +82,10 @@ export class Player {
   /** What to go on with after `suspended`. A `rate` of 0 means it won't be winding. */
   private later = { play: false, rate: 0 };
   private closed = false;
+  /** Said why it is waiting, which is enough until it plays again. */
+  private warned = false;
+  /** Cancels the manifests that are still loading. */
+  private closing = new AbortController();
   private timer: ReturnType<typeof setInterval> | undefined;
   /** The sample we're at, or where the current run or wind began. Below 0 if the run began in an earlier song. */
   private at = 0;
@@ -107,7 +108,7 @@ export class Player {
    * It stays yours: `play` resumes it if needed, but only you close it, which closes the player too.
    */
   static async open(context: AudioContext, manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14, fetch = globalThis.fetch }: PlayerOptions = {}) {
-    const songs = await loadSongs(manifestUrls, fetch);
+    const songs = await loadSongs([manifestUrls].flat(), fetch);
     const disk = await Disk.openSoon(diskMB * 1e6, diskDays);
     try {
       return new Player(context, songs, memoryMB * 1e6, disk, fetch);
@@ -136,6 +137,7 @@ export class Player {
     this.loader = new Loader(this.context, memory, disk, fetch);
     this.loader.onload = piece => this.loaded(piece);
     this.loader.onerror = (piece, error) => this.missing(piece, error);
+    this.loader.onretry = (piece, error) => this.waiting(piece, error);
     this.loader.update(songs);
     if (songs.length) this.loader.focus(this.piece());
   }
@@ -156,10 +158,11 @@ export class Player {
     return () => { this.listeners[event].delete(listener); };
   }
 
-  /** Browsers only allow sound after a click or tap, so call this from one the first time. */
+  /** Browsers only allow sound after a click or tap, so call this from one the first time. While buffering, it tries again right away. */
   play() {
     this.contextChanged();
-    if (this.closed || this.current === 'playing' || this.current === 'buffering') return;
+    if (this.closed || this.current === 'playing') return;
+    if (this.current === 'buffering') return this.loader.need(this.piece());
     if (!this.songs.length) return this.report(new Error('There is nothing to play.'));
     if (this.winding) { this.winding.resume = true; return; }
     if (this.at >= this.song.totalSamples) this.at = 0;
@@ -292,6 +295,7 @@ export class Player {
     this.go('paused'); // Also if it was suspended, because nothing will follow.
     this.closed = true;
     this.context.removeEventListener('statechange', this.contextChanged);
+    this.closing.abort();
     this.loader.close();
   }
 
@@ -387,14 +391,14 @@ export class Player {
   }
 
   private whenLoaded(manifestUrls: string | string[], change: (songs: Song[]) => void) {
-    const loading = loadSongs(manifestUrls, this.fetch);
+    const loading = loadSongs([manifestUrls].flat(), this.fetch, this.closing.signal);
     loading.catch(() => {}); // Reported below, which may be a little later.
     const done = this.changes.then(() => loading).then(songs => {
       if (this.closed) return;
       this.check(songs);
       this.follow();
       change(songs);
-    });
+    }).catch(error => { if (!this.closed) throw error; });
     this.changes = done.catch(() => {});
     return done;
   }
@@ -502,6 +506,7 @@ export class Player {
     const startedAt = Math.ceil((this.context.currentTime + START_DELAY) * rate) / rate;
     this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at };
     this.schedule();
+    this.warned = false;
     this.go('playing');
   }
 
@@ -564,10 +569,17 @@ export class Player {
   }
 
   private missing(piece: Piece, error: unknown) {
-    // Any other chunk is tried again when it's needed.
+    // Any other chunk is asked for again when it's needed.
     if (this.current !== 'buffering' || piece !== this.piece()) return;
     this.go('failed');
     this.report(error);
+  }
+
+  /** Nothing is wrong with the player, but a mistake in the app's `fetch` or an expired login would otherwise look like a slow connection. */
+  private waiting(piece: Piece, error: unknown) {
+    if (this.warned || this.current !== 'buffering' || piece !== this.piece()) return;
+    this.warned = true;
+    console.warn('The player is waiting for a part of the song, and keeps trying:', error);
   }
 
   /** Plays the snippet that is due, if there is one, now or as soon as it can. */

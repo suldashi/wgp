@@ -31,6 +31,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 | `src/manifest.ts` | both | The manifest type (version 4, the only one the player reads), the only thing the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
 | `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
+| `src/net.ts` | browser | Downloads one file, notices when that stalls, and says how long to wait before a retry |
 | `src/clock.ts` | browser | Tells what you are hearing, without the jitter of the audio clock |
 | `src/disk.ts` | browser | Keeps files between visits |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
@@ -79,11 +80,11 @@ There are no endless loops. The layers look again after a tick while playing, a 
 
 `memoryMB` (64 by default) limits both together, approximately. Decoded audio takes its part first, and files get what is left: about 48 MB, or 40 minutes. When that is full, files that are no longer wanted go, the oldest first. The current and next chunk are always kept, so it never uses less than about 8 MB.
 
-A chunk needed now cancels background downloads.
+Chunks are downloaded one at a time, the most urgent first, so a slow connection isn't shared. A chunk needed now cancels the others. Only a retry runs next to another download.
 
 `Disk` uses IndexedDB, and finds files by the hash in the manifest, so a chunk it has is never downloaded again, whatever its address.
 
-- **It never gets in the way.** Without IndexedDB, or if it doesn't answer within a second, the player works without it.
+- **It never gets in the way.** Without IndexedDB, or if it doesn't answer within a second, the player works without it. A file that can't be read within two seconds is downloaded.
 - **`diskMB`** (256 by default) limits it. The chunks unused for longest go first. Two tabs don't see each other's files until they are opened again, so together they can go over it.
 - **`diskDays`** (14 by default) counts from when a chunk was last stored or read from disk. Old chunks are removed when a player opens.
 - **It checks each file against its hash** before storing it, where the browser allows that: on https and localhost. A stored file that can't be decoded is removed.
@@ -91,9 +92,15 @@ A chunk needed now cancels background downloads.
 
 One bad chunk doesn't hold up the others:
 
-- **After most failures** the loader waits two seconds and tries again. Meanwhile it gets the rest of the song, and chunks that failed before come last. If a background download fails too, the connection may be gone, so the background waits for the retry.
-- **After a 404 or 410**, or when a file fails to decode again after an earlier failure, it stops asking.
-- **When playback reaches a chunk it can't get**, it asks once more. If that fails, the state becomes `failed` and there is an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
+- **After most failures** the loader tries again, for as long as it takes. It waits about 1 second, then 2, 4, 8 and 16, and then 30 each time, and starts over once a download succeeds. There is one timer for all chunks. Meanwhile it gets the rest of the song, and chunks that failed before come last. If a background download fails too, the connection may be gone, so the background waits for the retry.
+- **A stalled download is a failure too.** After 10 seconds without any data it is cancelled. This matters when a phone goes from Wi-Fi to mobile: the old connection can go quiet without an error. A slow download that keeps moving is left alone.
+- **So is a file of the wrong size**, which was cut off or is something else, such as the login page of a Wi-Fi network.
+- **`Retry-After`** is respected, up to 5 minutes. Until then only a chunk that playback needs is asked for.
+- **After a 404 or 410**, or when a file can't be decoded twice, it stops asking.
+- **When playback reaches a chunk that failed**, it asks again right away, at most once a second. So do `play` and `seek` while buffering, and the browser's `online` event does it for everything.
+- **While playback waits** the state stays `buffering`, and one `console.warn` says why, until it plays again. It only becomes `failed` for a chunk the loader gave up on, with an `error` event, or a `console.error` if nobody listens for it. The player stays there: `play` tries again, and `seek` can move past it.
+
+Manifests are different, because the app is waiting for an answer. They are tried up to 4 times, four at a time, and then `open`, `add` or `setPlaylist` rejects.
 
 ### Playlist
 
@@ -105,7 +112,7 @@ Songs follow each other without a gap. `schedule` lines up every chunk that is d
 
 The playlist can be empty. Then the player stays `paused`, `track` is -1, and `play` fires `error`. Songs added later must match the rate of the `AudioContext` too.
 
-Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones.
+Changes that load a manifest happen in the order they were asked for, so one that hangs holds up the later ones, until it is given up after about 50 seconds.
 
 ### States
 
@@ -131,6 +138,7 @@ Changes that load a manifest happen in the order they were asked for, so one tha
 | The sample rate is set on both sides, and has to match | The player can't pick it, because the app makes the `AudioContext`. 44.1 kHz is for apps that already have an audio setup at that rate. Others aren't offered, because MP3 doesn't have most of them and ffmpeg would silently use another. |
 | Of the rest, only `fetch` can be injected | Apps have a reason to: sending headers. The timers, clocks, IndexedDB and `crypto` are the same everywhere, and `diskMB: 0` turns the disk off. |
 | One `output` node, not separate hooks before and after effects | Apps build their own chain behind it with plain Web Audio, and can tap that anywhere. It can be changed at any time, and the player needs no code for it. |
+| Temporary errors never stop the player | Nobody should have to reload the page after losing the connection. The price is that `error` doesn't fire during a long outage, so an app that wants to show one looks at how long the state is `buffering`. |
 | The player holds the playlist | It needs to know what comes next to play songs without a gap. |
 
 The aim is the smallest version that works, so check before adding features or options.
@@ -155,6 +163,8 @@ The demo was also used on the iPhone and worked, with no gap noticed. Its live o
 
 ## Known limits
 
+- **A server that needs more than 10 seconds to start answering** never gets its files through, because that looks like a stall.
+- **A file on the server that doesn't have the size in the manifest** is tried forever, because it can't be told from one that was cut off.
 - **Playback stops at a missing chunk.** It doesn't skip to the next one by itself; the app has to `seek` past it.
 - **Removing the current song isn't gapless.** The next one starts at once if it is decoded, and otherwise after a moment of buffering.
 - **Changing the next song in the last instant** before it is heard can click or leave a very short gap, because its sound is already on its way to the speakers.

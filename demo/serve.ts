@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { openSongFile } from '../src/serve.ts';
 import { makeChunks } from '../src/transcode.ts';
 
@@ -48,7 +49,8 @@ createServer(async (request, response) => {
     if (!file) return response.writeHead(404).end();
     // The next run may be another song at the same address.
     response.writeHead(200, { ...file.headers, 'cache-control': 'no-store' });
-    file.stream.pipe(response);
+    // Unlike `pipe`, this closes the file when the player cancels a download, which it often does.
+    await pipeline(file.stream, response).catch(() => {});
   } catch {
     response.writeHead(404).end();
   }

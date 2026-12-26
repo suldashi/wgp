@@ -61,6 +61,12 @@ async function pass(ms: number) {
 }
 /** Samples that the browser should have left out of every decoded chunk. */
 let extra = 0;
+/** Files that arrive cut off. */
+let cut = new Set<string>();
+/** What the server says along with an error. */
+let retryAfter = '';
+/** Of every request, next to `asked`. */
+let askedAt: number[] = [], caches: unknown[] = [];
 /** Every connection between two nodes. */
 let links: [unknown, unknown][] = [];
 let now = 0;
@@ -68,17 +74,21 @@ let now = 0;
 let rate = RATE;
 
 beforeEach(() => {
-  started = []; links = []; extra = 0; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
+  started = []; links = []; extra = 0; cut = new Set(); retryAfter = ''; askedAt = []; caches = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
+  mock.method(console, 'warn', () => {});
+  mock.method(Math, 'random', () => .5); // retries after exactly 1, 2, 4... seconds
   rate = RATE;
-  mock.method(globalThis, 'fetch', async (input: string | URL) => {
+  mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input, 'http://x/song/'), [song, name] = url.pathname.split('/').slice(-2) as [string, string];
-    asked.push(name);
+    asked.push(name); askedAt.push(now); caches.push(init?.cache);
     if (name.endsWith('.mp3')) files.push(song + parseInt(name));
     const key = held.has(name) ? name : `${song}/${name}`;
     if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
-    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, url: url.href, json: async () => ({ ...song === 'b' ? short : manifest, sampleRate: rate }), arrayBuffer: async () => ({ song, chunk: parseInt(name), slice() { return this; } }) };
+    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : 500, headers: new Headers(retryAfter ? { 'retry-after': retryAfter } : {}), url: url.href, arrayBuffer: async () => name.endsWith('.json')
+      ? new TextEncoder().encode(JSON.stringify({ ...song === 'b' ? short : manifest, sampleRate: rate })).buffer
+      : { song, chunk: parseInt(name), byteLength: cut.has(name) ? 600 : 1000, slice() { return this; } } };
   });
 });
 afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
@@ -166,8 +176,8 @@ test('winding moves fast with sound, then goes back to what it was doing', async
   assert.equal(player.state, 'paused');
 });
 
-test('a chunk that can\'t be loaded fails, and play tries again', async () => {
-  broken.add('4.mp3');
+test('a chunk that doesn\'t exist fails, and play tries again', async () => {
+  absent.add('4.mp3');
   const { player, states } = await open(), errors: unknown[] = [];
   player.on('error', error => errors.push(error));
   await pass(100);
@@ -176,7 +186,7 @@ test('a chunk that can\'t be loaded fails, and play tries again', async () => {
   await pass(100);
   assert.deepEqual(states, ['buffering', 'failed']);
   assert.equal(errors.length, 1);
-  broken.clear();
+  absent.clear();
   player.play();
   await pass(100);
   assert.deepEqual(states, ['buffering', 'failed', 'buffering', 'playing']);
@@ -318,7 +328,7 @@ test('a chunk that was missing is asked for again after being suspended', async 
   await pass(500);
   broken.clear();
   await context.resume();
-  await pass(100);
+  await pass(1000);
   assert.equal(player.state, 'playing');
 });
 
@@ -972,4 +982,175 @@ test('a player can be opened without songs, and closed again', async () => {
   assert.equal(player.state, 'playing');
   player.close();
   (await Player.open(newContext(), [])).close();
+});
+
+// --- A bad connection
+
+const everything = () => new Set(manifest.chunks.map(chunk => chunk.file));
+
+test('what is needed now has the connection to itself', async () => {
+  held.set('0.mp3', () => {});
+  const { player } = await open();
+  await pass(1000);
+  assert.deepEqual(files, ['song0']);
+  held.set('4.mp3', () => {});
+  player.seek(42_000);
+  await pass(1000);
+  assert.deepEqual(files, ['song0', 'song4'], 'also after a seek');
+});
+
+test('a download that stalls is started again', async () => {
+  held.set('0.mp3', () => {});
+  const { player, states } = await open(), errors: unknown[] = [];
+  player.on('error', error => errors.push(error));
+  player.play();
+  await pass(9000);
+  assert.equal(times('0.mp3'), 1, 'it may only be slow');
+  held.clear();
+  await pass(3000);
+  assert.deepEqual([times('0.mp3'), states, errors], [2, ['buffering', 'playing'], []]);
+});
+
+test('a background download that stalls doesn\'t hold up the rest for good', async () => {
+  held.set('3.mp3', () => {});
+  await open();
+  await pass(11_500);
+  assert.equal(times('4.mp3'), 1);
+  held.clear();
+  await pass(3000);
+  assert.equal(times('3.mp3'), 2);
+});
+
+test('an error that passes only makes it wait, and it goes on by itself', async () => {
+  broken.add('4.mp3');
+  const { player, states } = await open(), errors: unknown[] = [];
+  player.on('error', error => errors.push(error));
+  player.seek(42_000);
+  player.play();
+  await pass(500);
+  broken.clear();
+  await pass(1000);
+  assert.deepEqual([states, errors], [['buffering', 'playing'], []]);
+  assert.deepEqual([started[0]!.chunk, started[0]!.offset], [4, 2], 'from the same place');
+});
+
+test('a long time without a connection: it keeps trying at a gentle pace, and goes on once it is back', async () => {
+  broken = everything();
+  const { player, states } = await open();
+  player.play();
+  await pass(10 * 60_000);
+  assert.deepEqual(states, ['buffering']);
+  const tries = askedAt.filter((_, n) => asked[n] === '0.mp3'), waits = tries.slice(1).map((at, n) => Math.round((at - tries[n]!) / 1000));
+  assert.deepEqual(waits.slice(-3), [30, 30, 30]);
+  assert.ok(waits.length > 18 && waits.length < 28, `${waits}`);
+  assert.ok(asked.length < 110, `${asked.length} requests in ten minutes`);
+  broken.clear();
+  await pass(31_000);
+  assert.deepEqual(states, ['buffering', 'playing']);
+});
+
+test('play, or being back online, tries again right away', async () => {
+  const browser = new EventTarget(), names = ['addEventListener', 'removeEventListener'] as const;
+  for (const name of names) Object.assign(globalThis, { [name]: browser[name].bind(browser) });
+  try {
+    for (const act of [(player: Player) => player.play(), () => browser.dispatchEvent(new Event('online'))]) {
+      broken = everything();
+      const { player } = await open();
+      player.play();
+      await pass(100_000);
+      broken.clear();
+      act(player);
+      await pass(100);
+      assert.equal(player.state, 'playing');
+      player.close();
+    }
+  } finally { for (const name of names) Reflect.deleteProperty(globalThis, name); }
+});
+
+test('dragging without a connection doesn\'t ask on every move', async () => {
+  broken = everything();
+  const { player } = await open();
+  player.play();
+  await pass(1000);
+  asked = [];
+  for (let n = 0; n < 200; n++) { player.seek(n); await pass(25); }
+  assert.ok(times('0.mp3') <= 11, `${times('0.mp3')} times in 5 seconds`);
+});
+
+test('leaves the server alone for as long as it asks', async () => {
+  broken = everything();
+  retryAfter = '60';
+  await open();
+  await pass(59_000);
+  assert.deepEqual(asked, ['manifest.json', '0.mp3']);
+  broken.clear();
+  await pass(3000);
+  assert.deepEqual([...new Set(files)].length, 5);
+});
+
+test('a file that was cut off, or is a login page, is never played and is replaced by itself', async () => {
+  cut = everything();
+  const { player } = await open('manifest.json', { diskMB: 0 });
+  player.play();
+  await pass(10_000);
+  assert.deepEqual([player.state, started.length], ['buffering', 0]);
+  const { length } = asked;
+  cut.clear();
+  await pass(12_000);
+  assert.equal(player.state, 'playing');
+  assert.deepEqual(new Set(asked.slice(length)), everything(), 'before they are needed');
+  assert.deepEqual([caches[1], caches[length]], ['default', 'reload'], 'not from the browser\'s own cache');
+});
+
+test('manifests are tried a few times, and one that never comes doesn\'t block the playlist for good', async () => {
+  broken.add('manifest.json');
+  const opening = open('a/manifest.json');
+  await pass(500);
+  broken.clear();
+  await pass(1000);
+  const { player } = await opening;
+  held.set('b/manifest.json', () => {});
+  let failure: unknown;
+  const adding = player.add('b/manifest.json').catch(error => { failure = error; }), next = player.add('c/manifest.json');
+  await pass(50_000);
+  await adding;
+  assert.match(String(failure), /No data for 10 seconds from b\/manifest\.json/);
+  await next;
+  assert.deepEqual(songsOf(player), [45, 45]);
+  // Closing doesn't wait for it, and isn't an error.
+  const late = player.add('b/manifest.json');
+  player.close();
+  await late;
+});
+
+test('a manifest that is refused, or not to be had soon, is reported at once', async () => {
+  broken.add('manifest.json');
+  retryAfter = '60';
+  await assert.rejects(open(), /500 for/);
+  assert.equal(asked.length, 1);
+});
+
+test('says once why it is waiting, and again the next time', async () => {
+  const logged = mock.method(console, 'warn', () => {}).mock, theirs = globalThis.fetch;
+  let mistake = true;
+  const { player } = await open('http://x/song/manifest.json', { fetch: async (url, options) => {
+    if (mistake && String(url).endsWith('.mp3')) throw new TypeError('a mistake in the app');
+    return theirs(url, options);
+  } });
+  await pass(5000);
+  assert.equal(logged.callCount(), 0, 'nobody is waiting for it');
+  player.play();
+  await pass(60_000);
+  assert.equal(logged.callCount(), 1);
+  assert.match(String(logged.calls[0]!.arguments[1]), /a mistake in the app/);
+  mistake = false;
+  await pass(31_000);
+  assert.equal(player.state, 'playing');
+  player.pause();
+  mistake = true;
+  void player.setPlaylist('http://x/b/manifest.json');
+  await pass(100);
+  player.play();
+  await pass(10_000);
+  assert.equal(logged.callCount(), 2);
 });

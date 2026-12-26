@@ -7,6 +7,7 @@ const TYPES: Record<string, string> = { json: 'application/json; charset=utf-8',
 /**
  * Finds a file the player asked for in a song's folder. Null if there is no such file, or if it isn't the player's to have.
  * Works with any web server: check that the listener may hear the song, then send these headers and the stream.
+ * Send it with `pipeline` from `node:stream`, not `pipe`, which leaves the file open whenever the player cancels a download.
  */
 export async function openSongFile(dir: string, file: string) {
   if (!/^(manifest\.json|waveform\.bin|\d+\.mp3)$/.test(file)) return null;

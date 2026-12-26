@@ -1,33 +1,57 @@
 import type { Disk } from './disk.ts';
 import type { Chunk, Manifest } from './manifest.ts';
+import { download, type Fetch, Refused, retryDelay, sleep } from './net.ts';
 
 /** How many chunks to keep decoded: the current one, two ahead and one behind. With little memory, only the first MIN_DECODED. */
 const DECODED = 4, MIN_DECODED = 2, AHEAD = 2;
 /** Of how many of the next songs to have the first chunk ready. */
 const NEXT_SONGS = 3;
-const RETRY_AFTER = 2000;
-
-/** The server says there is no such file, so there is no point in asking again soon. */
-class NoSuchFile extends Error {}
-
-export type Fetch = typeof globalThis.fetch;
-
-/** `fetch` is passed in, not called on an object, because the browser's own refuses that. */
-async function get(fetch: Fetch, url: string | URL, options: RequestInit = {}) {
-  const response = await fetch(url, options);
-  if (!response.ok) throw new (response.status === 404 || response.status === 410 ? NoSuchFile : Error)(`${response.status} for ${url}`);
-  return response;
-}
+/** Playback can ask for a chunk that just failed right away, but only this often, because seeking can ask many times a second. */
+const HURRY_EVERY = 1000;
+/** How often to ask for a manifest before giving up, and how many to get at once, so that none has to wait for a free connection. */
+const MANIFEST_TRIES = 4, MANIFESTS_AT_ONCE = 4;
+/** If the server asks to be left alone for longer than this, in milliseconds, a manifest isn't waited for. */
+const STAY = 10_000;
 
 /** A chunk of one song in the playlist. A song that is in it twice has these twice. */
 export type Piece = Chunk & { url: URL };
 export type Song = { manifest: Manifest; pieces: Piece[] };
 
-export async function loadSong(url: string, fetch: Fetch): Promise<Song> {
-  const response = await get(fetch, url), manifest: Manifest = await response.json();
+async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
+  for (let tries = 1; ; tries++) {
+    try {
+      const response = await download(fetch, url, signal);
+      return { manifest: JSON.parse(new TextDecoder().decode(response.file)) as Manifest, url: response.url || url };
+    } catch (error) {
+      const status = error instanceof Refused ? error.status : 0, hold = error instanceof Refused ? error.hold : 0, wait = retryDelay(tries - 1);
+      // The app is waiting, so it hears at once if asking again won't help, or not soon.
+      const pointless = status >= 400 && status < 500 && status !== 408 && status !== 429;
+      if (signal.aborted || pointless || hold > STAY || tries === MANIFEST_TRIES) throw error;
+      await sleep(Math.max(wait, hold), signal);
+    }
+  }
+}
+
+async function loadSong(address: string, fetch: Fetch, signal: AbortSignal): Promise<Song> {
+  const { manifest, url } = await loadManifest(address, fetch, signal);
   if (manifest.version !== 4) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
   // The chunks are next to the manifest. A response that an app made itself has no address.
-  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, response.url || url) })) };
+  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, url) })) };
+}
+
+/** Loads every manifest, or rejects if one can't be loaded, or when `signal` says so. */
+export async function loadSongs(urls: string[], fetch: Fetch, signal?: AbortSignal) {
+  const request = new AbortController(), stop = () => request.abort(signal?.reason), songs: Song[] = [], queue = urls.entries();
+  signal?.addEventListener('abort', stop);
+  if (signal?.aborted) stop();
+  const work = async () => { for (const [n, url] of queue) songs[n] = await loadSong(url, fetch, request.signal); };
+  try {
+    await Promise.all(Array.from({ length: MANIFESTS_AT_ONCE }, work));
+    return songs;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    request.abort(); // The others, if one failed.
+  }
 }
 
 /**
@@ -40,7 +64,10 @@ export async function loadSong(url: string, fetch: Fetch): Promise<Song> {
 export class Loader {
   /** A chunk is decoded and ready to play. */
   onload: (piece: Piece) => void = () => {};
+  /** A chunk is missing or damaged, and won't be tried again until `need` asks for it. Anything else is tried again for as long as it takes. */
   onerror: (piece: Piece, error: unknown) => void = () => {};
+  /** A chunk couldn't be loaded for now, and will be tried again. */
+  onretry: (piece: Piece, error: unknown) => void = () => {};
   private context: BaseAudioContext;
   private songs: Song[] = [];
   private disk: Disk | null;
@@ -58,13 +85,23 @@ export class Loader {
   private downloads = new Map<Piece, AbortController>();
   private decoded = new Map<Piece, AudioBuffer>();
   private decoding = new Set<Piece>();
-  /** Left alone until `retry` goes off. */
+  /** Left alone until `retry` goes off, or the browser is back online. */
   private failures = new Set<Piece>();
   /** Failed before, and hasn't been decoded since. */
   private tried = new Set<Piece>();
+  /** Arrived, but couldn't be decoded. If that happens again, the file itself is damaged. */
+  private damaged = new Set<Piece>();
+  /** What arrived wasn't right, so the browser shouldn't give us its own copy of that again. */
+  private suspect = new Set<Piece>();
   /** Missing or damaged for good. Left alone until `need` asks for it. */
   private gone = new Set<Piece>();
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private retryAt = 0;
+  /** In a row, since something was downloaded. */
+  private retries = 0;
+  /** The server asked to be left alone until then. */
+  private holdUntil = 0;
+  private hurriedAt = -Infinity;
   private closed = false;
 
   /** `memory` is in bytes. */
@@ -73,6 +110,8 @@ export class Loader {
     this.memory = memory;
     this.disk = disk;
     this.fetch = fetch;
+    // Only exists in browsers.
+    globalThis.addEventListener?.('online', this.online);
   }
 
   get(piece: Piece) { return this.decoded.get(piece); }
@@ -86,7 +125,7 @@ export class Loader {
     this.stored = [];
     const pieces = new Set(songs.flatMap(song => song.pieces));
     for (const [piece, request] of this.downloads) if (!pieces.has(piece)) { this.downloads.delete(piece); request.abort(); }
-    for (const list of [this.files, this.decoded, this.failures, this.tried, this.gone, this.offered]) {
+    for (const list of [this.files, this.decoded, this.failures, this.tried, this.damaged, this.suspect, this.gone, this.offered]) {
       for (const piece of list.keys()) if (!pieces.has(piece)) list.delete(piece);
     }
   }
@@ -103,13 +142,25 @@ export class Loader {
 
   /** Like `focus`, but tries this chunk again right away if it has failed, even if we had given up on it. */
   need(piece: Piece) {
-    for (const list of [this.failures, this.tried, this.gone]) list.delete(piece);
+    this.gone.delete(piece);
+    this.damaged.delete(piece);
+    if (this.failures.has(piece)) {
+      this.retries = 0;
+      const now = performance.now();
+      if (now - this.hurriedAt >= HURRY_EVERY) {
+        this.hurriedAt = now;
+        this.failures.delete(piece);
+      }
+      this.schedule();
+    }
+    if (!this.failures.has(piece)) this.tried.delete(piece);
     this.focus(piece);
   }
 
   close() {
     this.closed = true;
     clearTimeout(this.retry);
+    globalThis.removeEventListener?.('online', this.online);
     for (const request of this.downloads.values()) request.abort();
     this.files.clear();
     this.decoded.clear();
@@ -167,16 +218,24 @@ export class Loader {
     if (this.closed) return;
     const idle = (n: Piece) => !this.failures.has(n) && !this.gone.has(n);
     const todo = this.near.filter(n => !this.decoded.has(n) && !this.decoding.has(n) && idle(n));
-    const missing = todo.filter(n => !this.files.has(n));
-    // What is needed now shouldn't have to share the connection, unless it may well fail again.
-    if (missing.some(n => !this.tried.has(n))) {
-      for (const [n, request] of this.downloads) if (!this.near.includes(n)) { this.downloads.delete(n); request.abort(); }
+    for (const n of todo) if (this.files.has(n)) void this.decode(n);
+    // While the server wants to be left alone, only what is needed now is worth asking for.
+    const held = performance.now() < this.holdUntil;
+    // One at a time, the most urgent first.
+    const urgent = todo.find(n => !this.files.has(n) && (!held || n === this.center || this.disk?.has(n.sha256)));
+    if (urgent) {
+      // What is needed now shouldn't have to share the connection, unless it may well fail again.
+      if (!this.tried.has(urgent)) {
+        for (const [n, request] of this.downloads) {
+          if (n !== urgent && (urgent === this.center || !this.near.includes(n))) { this.downloads.delete(n); request.abort(); }
+        }
+      }
+      void this.download(urgent);
     }
-    for (const n of todo) void (this.files.has(n) ? this.decode(n) : this.download(n));
 
     // Nothing urgent, so get the other files, one at a time.
     // If that just failed too, the connection may be gone, so wait for the retry.
-    if (this.downloads.size || [...this.failures].some(n => !this.near.includes(n))) return;
+    if (held || this.downloads.size || [...this.failures].some(n => !this.near.includes(n))) return;
     const rest = [...this.wanted].filter(n => !this.files.has(n) && idle(n));
     // Those that failed before come last, so they don't hold up the others.
     const next = rest.find(n => !this.tried.has(n)) ?? rest[0] ?? this.stored.find(n =>
@@ -196,9 +255,16 @@ export class Loader {
       if (!wanted()) return;
       if (!file) {
         // The disk layer does the storing, so the browser shouldn't keep a copy too, which we couldn't limit or clear.
-        const response = await get(this.fetch, url, { signal: request.signal, cache: this.disk ? 'no-store' : 'default' });
-        file = await response.arrayBuffer();
+        const cache = this.disk ? 'no-store' : this.suspect.has(n) ? 'reload' : 'default';
+        ({ file } = await download(this.fetch, url, request.signal, { cache }));
         if (!wanted()) return;
+        // It was cut off, or is something else, such as the login page of a Wi-Fi network.
+        if (file.byteLength !== n.bytes) {
+          this.suspect.add(n);
+          throw new Error(`${file.byteLength} bytes instead of ${n.bytes} for ${url}`);
+        }
+        this.retries = this.holdUntil = 0;
+        if (this.failures.size) this.schedule();
         this.offered.add(n);
         void this.disk?.put(sha256, file);
       }
@@ -207,7 +273,7 @@ export class Loader {
     } catch (error) {
       if (!wanted()) return;
       this.downloads.delete(n);
-      return this.failed(n, error, error instanceof NoSuchFile);
+      return this.failed(n, error, error instanceof Refused && error.missing);
     }
     this.downloads.delete(n);
     this.work();
@@ -221,27 +287,54 @@ export class Loader {
       this.decoding.delete(n);
       if (this.closed || !this.near.includes(n)) return;
       this.decoded.set(n, buffer);
-      this.tried.delete(n);
+      for (const list of [this.tried, this.damaged, this.suspect]) list.delete(n);
     } catch (error) {
       this.decoding.delete(n);
       if (this.closed) return;
       // It may have arrived damaged. If it does so again, the file itself is.
       this.files.delete(n);
       this.disk?.delete(n.sha256);
-      return this.failed(n, error, this.tried.has(n));
+      const again = this.damaged.has(n);
+      this.damaged.add(n);
+      this.suspect.add(n);
+      return this.failed(n, error, again);
     }
     this.onload(n);
   }
 
   private failed(n: Piece, error: unknown, forGood: boolean) {
     this.tried.add(n);
-    if (forGood) this.gone.add(n);
-    else {
+    if (forGood) {
+      this.gone.add(n);
+      this.onerror(n, error);
+    } else {
       this.failures.add(n);
-      clearTimeout(this.retry);
-      this.retry = setTimeout(() => { this.failures.clear(); this.work(); }, RETRY_AFTER);
+      if (error instanceof Refused && error.hold) this.holdUntil = Math.max(this.holdUntil, performance.now() + error.hold);
+      this.schedule();
+      this.onretry(n, error);
     }
-    this.onerror(n, error);
     this.work();
   }
+
+  /** Makes sure there is a next try for what failed. One that is already coming can only be moved forward. */
+  private schedule(wait = retryDelay(this.retries)) {
+    const now = performance.now(), at = Math.max(this.holdUntil, now + wait);
+    if (this.retry !== undefined && this.retryAt <= at) return;
+    clearTimeout(this.retry);
+    this.retryAt = at;
+    this.retry = setTimeout(() => { this.retries++; this.again(); }, at - now);
+  }
+
+  private again() {
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    if (performance.now() < this.holdUntil) return this.schedule(0);
+    this.failures.clear();
+    this.work();
+  }
+
+  private online = () => {
+    this.retries = 0;
+    if (this.failures.size) this.again();
+  };
 }

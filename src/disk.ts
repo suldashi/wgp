@@ -1,6 +1,6 @@
 const DAY = 24 * 60 * 60 * 1000;
 /** Browsers sometimes never answer. Playing shouldn't wait for that. */
-const OPEN_WITHIN = 1000;
+const OPEN_WITHIN = 1000, READ_WITHIN = 2000;
 
 /** What we know about a stored file without reading it. `used` is when it was last stored or read. */
 type Entry = { sha256: string; bytes: number; used: number };
@@ -29,6 +29,13 @@ function transact<T>(db: IDBDatabase, mode: IDBTransactionMode, act: (files: IDB
     transaction.oncomplete = () => resolve(request?.result);
     transaction.onabort = () => reject(transaction.error);
   });
+}
+
+/** Null if it takes too long. */
+function within<T>(ms: number, promise: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Forgets every file that any player on this site has stored. */
@@ -70,11 +77,11 @@ export class Disk {
 
   /** Like `open`, but gives up if it takes too long. */
   static openSoon(limit: number, days: number) {
-    let timer: ReturnType<typeof setTimeout>, late = false;
     const opening = Disk.open(limit, days);
-    void opening.then(disk => { if (late) disk?.close(); });
-    const timeout = new Promise<null>(resolve => { timer = setTimeout(() => { late = true; resolve(null); }, OPEN_WITHIN); });
-    return Promise.race([opening, timeout]).finally(() => clearTimeout(timer));
+    return within(OPEN_WITHIN, opening).then(disk => {
+      if (!disk) void opening.then(late => late?.close());
+      return disk;
+    });
   }
 
   private constructor(db: IDBDatabase, limit: number, entries: Entry[]) {
@@ -88,7 +95,8 @@ export class Disk {
   async get(sha256: string) {
     const entry = this.entries.get(sha256);
     if (!entry || this.closed) return;
-    const file = await transact<ArrayBuffer | undefined>(this.db, 'readonly', files => files.get(sha256)).catch(() => undefined);
+    const file = await within(READ_WITHIN, transact<ArrayBuffer | undefined>(this.db, 'readonly', files => files.get(sha256)).catch(() => undefined));
+    if (file === null) return;
     if (file?.byteLength !== entry.bytes) return void this.remove([entry]);
     entry.used = Date.now();
     this.change((_, entries) => { entries.put(entry); });
