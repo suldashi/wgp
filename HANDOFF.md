@@ -31,6 +31,7 @@ The demo prints an address for this computer and one for phones on the same Wi-F
 | `src/manifest.ts` | both | The manifest type (version 4, the only one the player reads), the only thing the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling |
 | `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
+| `src/clock.ts` | browser | Tells what you are hearing, without the jitter of the audio clock |
 | `src/disk.ts` | browser | Keeps files between visits |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
 | `demo/` | both | The test page and its server |
@@ -57,6 +58,14 @@ Three things make the joins inaudible. Keep all three.
 3. **The `AudioContext` runs at the manifest's sample rate.** Otherwise the browser would resample each chunk separately, which can be heard at the joins.
 
 Safari on a Mac (26.6) leaves the encoder's delay in: every decoded chunk is too long, and its sound 576 samples late, which is 12 ms at 48 kHz. `bufferStart` in `player.ts` sees that from the length and skips it, so `position` is right for apps that depend on timing.
+
+### Position
+
+`position` has to be steady, for apps that draw or judge timing by it. `currentTime` isn't: it stands still and then jumps with every block of sound, and Chrome rounds `outputLatency` to 8 ms. So `Clock` moves along with `performance.now()`, and averages the difference with the audio clock over half a second. If they differ by more than 50 ms, the sound was interrupted or changed device, and it starts again.
+
+Measured over 6 s, the spread of `position` went from 13 to 0.4 ms in Chrome, 10 to 1.5 in Firefox and 3.3 to 1.1 in Playwright's WebKit, where 1 ms is how exact `performance.now()` is. That says how steady it is, not how right: the delay to the speakers is what the browser reports. Playwright's WebKit reports none, so there `position` is ahead of the sound.
+
+Scheduling sound uses `currentTime` itself, which is exact for that.
 
 ### Loading
 

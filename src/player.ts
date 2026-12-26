@@ -1,3 +1,4 @@
+import { Clock } from './clock.ts';
 import { clearDisk, Disk } from './disk.ts';
 import { type Fetch, Loader, loadSong, type Piece, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
@@ -73,6 +74,7 @@ export class Player {
   private index = 0;
   /** Belongs to the app, so we never close it. */
   private context: AudioContext;
+  private clock: Clock;
   private fetch: Fetch;
   private loader: Loader;
   private listeners: { [K in keyof PlayerEvents]: Set<(event: PlayerEvents[K]) => void> } = { state: new Set(), track: new Set(), playlist: new Set(), error: new Set() };
@@ -116,6 +118,7 @@ export class Player {
   private constructor(context: AudioContext, songs: Song[], memory: number, disk: Disk | null, fetch: Fetch) {
     if (context.state === 'closed') throw new Error('The AudioContext is closed.');
     this.context = context;
+    this.clock = new Clock(context);
     this.songs = songs;
     this.fetch = fetch;
     // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
@@ -398,9 +401,7 @@ export class Player {
   /** What you are hearing of the run. Past the end of the song if that is in the next one. */
   private heard() {
     const { startedAt, end } = this.run!;
-    // Sound reaches the speakers a little after its time on the audio clock.
-    const time = this.context.currentTime - (this.context.outputLatency || this.context.baseLatency || 0);
-    return Math.min(end, this.at + Math.max(0, time - startedAt) * this.song.sampleRate);
+    return Math.min(end, this.at + Math.max(0, this.clock.now() - startedAt) * this.song.sampleRate);
   }
 
   private chunkOf(sample: number, { chunks, chunkSamples } = this.song) {
