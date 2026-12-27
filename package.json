@@ -1,6 +1,6 @@
 {
   "name": "@suldashi/wgp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gapless playback of long songs in the browser, without decoding them whole.",
   "repository": {
     "type": "git",
