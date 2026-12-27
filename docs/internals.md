@@ -87,7 +87,11 @@ If it fails, the caller removes the folder. `UnreadableAudio` means the file is 
 - **Suspended:** this state comes before all others while the context isn't running. `later` keeps what to do afterwards. The context reports changes late, so calls check `context.state` first, through `contextChanged`.
 - **Hidden tabs:** browsers hold timers back there. `Beat` plays a silent sound of one second again and again, and its `ended` event does the timer's work. It can't help while the page is frozen or the context is suspended.
 
-- **Lock screen:** the player knows nothing about it. `MediaControls` only uses its public API. For Web Audio alone, WebKit shows next and previous but drops them, and handles play and pause itself by stopping the context, so the page never hears of it. If an audio element plays too, WebKit prefers that and sends every button to the page. Of the two, the one that is playing gets the buttons, or the one that started last. So the element starts after the context, and `rest` suspends the context before the element pauses. A context that is left running, even without sound, takes the play button and does nothing with it.
+- **Lock screen:** the player knows nothing about it. `MediaControls` only uses its public API. For Web Audio alone, WebKit shows next and previous but drops them, and handles play and pause itself by stopping the context, so the page never hears of it. If an audio element plays too, WebKit prefers that and sends every button to the page. Of the two, the one that is playing gets the buttons, or the one that started last. So the element starts after the context, and plays on during a pause: iOS puts a page without sound to sleep after about 10 seconds. iOS then takes the page for playing, so the position is sent with a rate of almost 0. Tried on an iPhone with iOS 18.3.2:
+  - Pausing the element loses the play button, with the context running, suspended or cut off.
+  - Whenever any audio element seeks, also to start over, WebKit replaces the position with that element's own. So the silence is long, an MP3 made in the page to keep it small, and `onseeked` sends the position again. A second, short element made the time flicker.
+  - Timers fire only every 1 to 2 seconds on a locked phone, and sending the position again and again flickers too.
+  - iOS doesn't notice a pause in the page, and shows the wrong button until the next press. `playAfterAll` puts that right.
 
 ### Loading
 

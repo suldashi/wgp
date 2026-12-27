@@ -4,7 +4,7 @@ import { MediaControls, type MediaControlsOptions } from '../src/controls.ts';
 import type { Player, State } from '../src/player.ts';
 
 const order: string[] = [], handlers = new Map<string, Function>();
-let position: MediaPositionState | undefined, element: { src: string; loop: boolean; paused: boolean };
+let position: MediaPositionState | undefined, element: { src: string; loop: boolean; paused: boolean; onseeked?: () => void };
 const mediaSession = {
   metadata: null as { title?: string } | null, playbackState: 'none',
   setActionHandler(action: string, act: Function | null) {
@@ -40,11 +40,7 @@ function fakePlayer(songs = 2) {
     seek(ms: number) { player.position = ms; },
     next() { player.track++; for (const listener of listeners.track) listener({}); },
     previous() { player.track--; for (const listener of listeners.track) listener({}); },
-    output: { context: {
-      state: 'running',
-      /** Finishes a moment later, like the real one. The player then follows. */
-      async suspend() { await null; order.push('suspend'); this.state = 'suspended'; player.go('suspended'); },
-    } },
+    output: { context: { state: 'running' } },
     listening: () => listeners.state.size + listeners.track.size,
   };
   return player;
@@ -77,7 +73,7 @@ test('the buttons control the player, and the position follows', () => {
   press('pause');
   assert.deepEqual([player.state, element.paused, mediaSession.playbackState, position!.position], ['paused', true, 'paused', 1.5]);
   press('seekto', { seekTime: 20 });
-  assert.deepEqual([player.position, position], [20_000, { duration: 60, position: 20 }]);
+  assert.deepEqual([player.position, position!.position, position!.duration], [20_000, 20, 60]);
   press('nexttrack');
   assert.equal(player.track, 1);
   press('previoustrack');
@@ -87,9 +83,6 @@ test('the buttons control the player, and the position follows', () => {
   assert.equal(position!.position, 60);
   controls.close();
 });
-
-/** Lets a promise or two finish. */
-const settle = async () => { for (let n = 0; n < 10; n++) await null; };
 
 test('the silent element starts in the click, and again once the context runs', () => {
   browser.audioSession = { type: 'auto' };
@@ -104,36 +97,48 @@ test('the silent element starts in the click, and again once the context runs', 
   assert.deepEqual(order, ['player', 'element', 'element stops', 'element'], 'an iPhone gives the buttons to what started last');
 });
 
-test('on an iPhone, a pause suspends the context before the element stops', async () => {
+test('on an iPhone, the element plays on during a pause, so the page stays awake', () => {
   browser.audioSession = { type: 'auto' };
   const player = fakePlayer();
   open(player);
   press('play');
-  order.length = 0;
+  player.position = 1500;
   press('pause');
-  assert.deepEqual([order, mediaSession.playbackState], [[], 'paused'], 'the sound can still fade out');
-  mock.timers.tick(300);
-  await settle();
-  assert.deepEqual([order, player.state], [['suspend', 'element stops'], 'suspended']);
+  assert.deepEqual([player.state, element.paused, mediaSession.playbackState], ['paused', false, 'paused']);
+  assert.ok(position!.position === 1.5 && position!.playbackRate! < .001, 'the time stands still');
+  mock.timers.tick(29 * 60_000);
   press('play');
-  assert.deepEqual([player.state, element.paused, mediaSession.playbackState], ['playing', false, 'playing']);
+  assert.deepEqual([player.state, position!.playbackRate], ['playing', 1]);
+  mock.timers.tick(5 * 60_000);
+  assert.equal(element.paused, false, 'the pause before no longer counts');
+  press('pause');
+  mock.timers.tick(30 * 60_000);
+  assert.equal(element.paused, true, 'not for ever');
+  press('play');
+  assert.deepEqual([player.state, element.paused], ['playing', false]);
 });
 
-test('playing again right after a pause is never lost', async () => {
+test('on an iPhone, one button for play and pause does both', () => {
   browser.audioSession = { type: 'auto' };
   const player = fakePlayer();
   open(player);
-  press('play'); press('pause');
-  mock.timers.tick(200);
   press('play');
-  mock.timers.tick(300);
-  await settle();
-  assert.deepEqual([player.state, player.output.context.state], ['playing', 'running'], 'before it is suspended');
+  press('pause'); // it says pause every time, because the element plays
+  assert.equal(player.state, 'paused');
+  order.length = 0;
   press('pause');
-  mock.timers.tick(300);
-  press('play'); // the context hasn't stopped yet
-  await settle();
-  assert.deepEqual([player.state, player.output.context.state, element.paused], ['playing', 'running', false], 'while it is');
+  assert.equal(player.state, 'playing');
+  mock.timers.tick(200);
+  assert.deepEqual([order, element.paused], [['player', 'element stops', 'element'], false], 'so the phone knows that it plays');
+});
+
+test('a new round of silence doesn\'t change the time shown', () => {
+  const player = fakePlayer();
+  open(player);
+  player.position = 42_000;
+  position = { duration: 60, position: 0 }; // what an iPhone makes of it
+  element.onseeked!();
+  assert.equal(position.position, 42);
 });
 
 test('the element only plays while the player does', () => {

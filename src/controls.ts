@@ -10,18 +10,24 @@ export type MediaControlsOptions = {
   actions?: Partial<Record<MediaSessionAction, MediaSessionActionHandler | null>>;
 };
 
-/** In milliseconds. Long enough for the last bit of sound to fade out. */
-const SUSPEND_AFTER = 300;
+/** How long the play button of a locked iPhone keeps working after a pause, in milliseconds. */
+const REST = 30 * 60_000;
 
-/** A WAV file of 10 seconds without sound. Browsers show no controls for a very short one. */
+/** How long the element stops to put an iPhone right, in milliseconds. */
+const PUT_RIGHT = 200;
+
+/** Browsers refuse 0. An iPhone goes by this, and not by `playbackState`, because the silent element plays on. */
+const STANDING_STILL = 1e-6;
+
+/**
+ * An MP3 file of 10 minutes without sound, of 0.6 MB. It is that long because every time it starts over,
+ * an iPhone shows its time in place of the song's for a moment.
+ */
 function silentFile() {
-  const rate = 8000, size = rate * 10, file = new DataView(new ArrayBuffer(44 + size));
-  const text = (at: number, letters: string) => { for (let n = 0; n < letters.length; n++) file.setUint8(at + n, letters.charCodeAt(n)); };
-  text(0, 'RIFF'); file.setUint32(4, 36 + size, true); text(8, 'WAVEfmt '); file.setUint32(16, 16, true);
-  file.setUint16(20, 1, true); file.setUint16(22, 1, true); file.setUint32(24, rate, true); file.setUint32(28, rate, true);
-  file.setUint16(32, 1, true); file.setUint16(34, 8, true); text(36, 'data'); file.setUint32(40, size, true);
-  new Uint8Array(file.buffer, 44).fill(128); // the middle, so no sound
-  return new Blob([file], { type: 'audio/wav' });
+  // Each frame is 576 samples at 16 kHz, mono, 8 kbit/s: 36 bytes, all zero after the header.
+  const size = 36, frames = Math.round(600 * 16_000 / 576), file = new Uint8Array(size * frames);
+  for (let n = 0; n < frames; n++) file.set([0xff, 0xf3, 0x18, 0xc0], n * size);
+  return new Blob([file], { type: 'audio/mpeg' });
 }
 
 /** Only in Safari, and on an iPhone in every browser. */
@@ -32,7 +38,7 @@ const audioSession = () => (navigator as { audioSession?: { type: string } }).au
  * Browsers only pass those buttons on while an audio element plays, so this plays a silent one next to the player.
  *
  * An iPhone gives the buttons to the element or to the `AudioContext`: to whichever is playing, and of two to the one that started last.
- * The context has no use for them. So the element always starts after it, and when the player pauses, the context is suspended first.
+ * The context has no use for them. So the element always starts after it, and plays on while the player is paused.
  */
 export class MediaControls {
   private player: Player;
@@ -44,16 +50,16 @@ export class MediaControls {
   private closed = false;
   /** The element started before the context ran, so it has to start again. */
   private early = false;
-  private suspending = false;
 
   constructor(player: Player, options: MediaControlsOptions = {}) {
     this.player = player;
     this.options = options;
     this.silence = new Audio(URL.createObjectURL(silentFile()));
     this.silence.loop = true;
+    this.silence.onseeked = () => this.showPosition(); // when it starts over
     const actions: MediaControlsOptions['actions'] = {
       play: () => this.play(),
-      pause: () => player.pause(),
+      pause: () => { if (player.state === 'paused' && !this.silence.paused) this.playAfterAll(); else player.pause(); },
       previoustrack: () => player.previous(),
       nexttrack: () => player.next(),
       seekto: ({ seekTime }) => player.seek((seekTime ?? NaN) * 1000),
@@ -78,6 +84,17 @@ export class MediaControls {
     // Not later, because the first time it has to be in the click.
     if (this.context.state !== 'running') this.early = true;
     this.start();
+  }
+
+  /**
+   * For a pause button that is pressed while the player is paused, which happens as long as the element plays on: when the app paused
+   * the player, an iPhone still shows pause, and a button for both, as on headphones, always means pause.
+   */
+  private playAfterAll() {
+    this.play();
+    // The phone now takes it for paused. Really stopping and starting puts that right.
+    this.silence.pause();
+    setTimeout(() => { if (this.player.state === 'playing' || this.player.state === 'buffering') this.start(); }, PUT_RIGHT);
   }
 
   /** Asks `metadata` about the current song again, for example once its title has been loaded. */
@@ -112,13 +129,14 @@ export class MediaControls {
   }
 
   private start() {
-    if (this.silence.paused) this.silence.play().catch(() => {}); // Not from a click, so there are no buttons yet.
+    if (this.silence.paused && !this.closed) this.silence.play().catch(() => {}); // Not from a click, so there are no buttons yet.
   }
 
   private get context() { return this.player.output.context as AudioContext; }
 
   private follow() {
     const { state } = this.player;
+    clearTimeout(this.timer);
     if (state === 'suspended') this.silence.pause();
     else if (state === 'paused' || state === 'failed') this.rest();
     else {
@@ -129,23 +147,13 @@ export class MediaControls {
     this.showPosition();
   }
 
-  /** Nothing to hear for now. Only an iPhone, and Safari, need the context to stop too. */
+  /**
+   * Nothing to hear for now. An iPhone puts the page to sleep about 10 seconds after the last sound, and then the play button does nothing
+   * until it is unlocked. So there the element plays on, but not for ever, because that keeps the phone awake.
+   */
   private rest() {
     if (!audioSession()) return this.silence.pause();
-    clearTimeout(this.timer);
-    this.timer = setTimeout(async () => {
-      const resting = () => this.player.state === 'paused' || this.player.state === 'failed';
-      if (this.closed || this.suspending || !resting()) return;
-      this.suspending = true;
-      // The player notices, which pauses the element. If it was asked to play meanwhile, it goes on.
-      let play = false;
-      const stop = this.player.on('state', ({ to }) => { play ||= to === 'playing' || to === 'buffering'; });
-      await this.context.suspend().catch(() => {});
-      stop();
-      this.suspending = false;
-      if (play) this.play();
-      else if (resting()) this.silence.pause();
-    }, SUSPEND_AFTER);
+    this.timer = setTimeout(() => this.silence.pause(), REST);
   }
 
   private showPosition() {
@@ -153,7 +161,7 @@ export class MediaControls {
     if (this.closed || !mediaSession) return;
     // Winding and scrubbing go back to what it was before, so leave the button as it is.
     if (state !== 'winding' && state !== 'scrubbing') mediaSession.playbackState = state === 'playing' || state === 'buffering' ? 'playing' : 'paused';
-    if (duration) mediaSession.setPositionState?.({ duration: duration / 1000, position: Math.min(position, duration) / 1000 });
+    if (duration) mediaSession.setPositionState?.({ duration: duration / 1000, position: Math.min(position, duration) / 1000, playbackRate: state === 'playing' ? 1 : STANDING_STILL });
     else mediaSession.setPositionState?.();
   }
 }

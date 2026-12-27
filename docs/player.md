@@ -206,7 +206,9 @@ playButton.onclick = () => controls.play(); // instead of player.play()
 - **`controls.close()`** takes everything back, and the player plays on. Call it before `player.close()`.
 - **Make one for a page**, because the page has only one lock screen.
 - **It makes the page a music app** on an iPhone, as [above](#the-iphones-silent-switch): it plays on silent, and pauses music from other apps.
-- **On an iPhone and in Safari it suspends the `AudioContext`** a moment after a pause, or the lock screen's play button wouldn't reach the page. The state then goes from `paused` to `suspended`, which a play button can treat the same way. Other sounds in that context stop too, so give them their own.
+- **On an iPhone the silence plays on during a pause**, for up to 30 minutes. Otherwise the phone would put the page to sleep after about 10 seconds, and its play button would do nothing until you unlock it. Two things follow from that:
+  - After a pause in the page itself, the lock screen still shows the pause button. Pressing it plays.
+  - A pause command while already paused plays too, because headphones with one button for both send that. To change it, give your own `pause` in `actions`.
 - **With a Content Security Policy**, allow `media-src blob:`, which is where the silence comes from.
 
 The system decides which buttons and details it shows.
