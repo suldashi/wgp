@@ -45,7 +45,7 @@ before(async () => {
     await mkdir(song);
     await writeFile(raw, Float32Array.from({ length }, (_, i) => .36 * Math.sin(2 * Math.PI * 440 / RATE * (from + i))));
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '1', '-i', raw, '-c:a', 'pcm_f32le', source]);
-    await makeChunks(source, 'wav', 1, song, { chunkSeconds: 5 });
+    await makeChunks(source, song, { chunkSeconds: 5 });
     from += length;
   }
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

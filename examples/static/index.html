@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wgp: gapless playback in the browser</title>
+<meta name="description" content="Songs cut into short files and played as one unbroken sound. Try to hear where one file ends and the next begins.">
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#f3f5ee, #14211d); --ink: light-dark(#17302a, #e6efe6); --dim: light-dark(#5b6f67, #93a89e);
+    --line: light-dark(#cbd5c8, #2c403a); --accent: light-dark(#d4371c, #ff7a5c); --on-accent: light-dark(#fff, #14211d);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 46rem; padding: clamp(1.5rem, 6vw, 4rem) 1.25rem 3rem; background: var(--paper); color: var(--ink); font: 1.0625rem/1.55 system-ui, sans-serif; }
+  a { color: inherit; text-underline-offset: .2em; }
+  h1 { font-size: clamp(1.9rem, 6.5vw, 3.1rem); line-height: 1.08; letter-spacing: -.03em; font-weight: 750; margin: 0 0 1rem; text-wrap: balance; }
+  header p { margin: 0 0 2.5rem; max-width: 36rem; color: var(--dim); }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  :focus-visible, .wave:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .now { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+  h2 { font-size: 1.3rem; line-height: 1.25; margin: 0; }
+  #state { color: var(--dim); font-size: .9rem; white-space: nowrap; }
+
+  /* The waveform is a picture on top of an ordinary slider, so the keyboard and screen readers work. */
+  .wave { position: relative; height: 8.5rem; margin: .75rem 0 .25rem; border-radius: 4px; }
+  .wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #bar { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; appearance: none; -webkit-appearance: none; touch-action: pan-y; }
+  /* A narrow thumb, so the place you touch is exactly the place you get. */
+  #bar::-webkit-slider-thumb { -webkit-appearance: none; width: 1px; height: 8.5rem; }
+  #bar::-moz-range-thumb { width: 1px; height: 8.5rem; border: 0; }
+  .times { display: flex; justify-content: space-between; color: var(--dim); font-size: .85rem; font-variant-numeric: tabular-nums; }
+
+  .controls { display: flex; justify-content: center; align-items: center; gap: .25rem; margin: 1rem 0 1.25rem; }
+  .controls button { width: 3.25rem; height: 3.25rem; padding: 0; display: grid; place-items: center; border-radius: 50%; }
+  .controls button:hover { background: var(--line); }
+  .controls svg { width: 1.5rem; fill: currentColor; pointer-events: none; }
+  .controls #play { width: 4.5rem; height: 4.5rem; margin: 0 .5rem; background: var(--accent); color: var(--on-accent); }
+  .hold { touch-action: none; }
+
+  .join { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; border-block: 1px solid var(--line); padding: 1rem 0; }
+  .join p { margin: 0; flex: 1 1 18rem; font-size: .95rem; }
+  #join { border: 1.5px solid currentColor; border-radius: 99px; padding: .5rem 1.1rem; font-weight: 600; font-size: .95rem; }
+  #join:hover { background: var(--ink); color: var(--paper); }
+
+  ol { list-style: none; padding: 0; margin: 1rem 0 2.5rem; }
+  li button { width: 100%; display: flex; justify-content: space-between; gap: 1rem; padding: .65rem .75rem; margin: 0; border-radius: 4px; text-align: left; font-variant-numeric: tabular-nums; }
+  li button:hover { background: var(--line); }
+  li [aria-current=true] { color: var(--accent); font-weight: 650; }
+  footer { color: var(--dim); font-size: .875rem; }
+  footer p { margin: 0 0 .6rem; }
+</style>
+
+<header>
+  <h1>This music is in <span id="files">many</span> pieces. Try to hear it.</h1>
+  <p>wgp cuts songs into files of 10 seconds and plays them as one unbroken sound, so a browser never has to decode a whole song. <a id="project" hidden>See the project on GitHub</a></p>
+</header>
+
+<main>
+  <div class="now"><h2 id="title">Loading</h2><span id="state" role="status"></span></div>
+  <div class="wave"><input id="bar" type="range" min="0" max="1" step="any" value="0" aria-label="Position"><canvas id="rest"></canvas><canvas id="played"></canvas></div>
+  <div class="times"><span id="now">0:00</span><span id="length">0:00</span></div>
+  <div class="controls">
+    <button id="previous" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button class="hold" data-rate="-4" aria-label="Hold to rewind" title="Hold to rewind"><svg viewBox="0 0 24 24"><path d="M12 5v14L2 12zM22 5v14l-10-7z"/></svg></button>
+    <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="icon" d="M7 4v16l13-8z"/></svg></button>
+    <button class="hold" data-rate="4" aria-label="Hold to fast forward" title="Hold to fast forward"><svg viewBox="0 0 24 24"><path d="M12 5v14l10-7zM2 5v14l10-7z"/></svg></button>
+    <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16 5h3v14h-3zM4 5v14l11-7z"/></svg></button>
+  </div>
+  <div class="join">
+    <p>The thin lines in the waveform are where one file ends and the next begins. You can also drag across it, or hold the double arrows.</p>
+    <button id="join">Play the next join</button>
+  </div>
+  <ol id="list"></ol>
+</main>
+
+<footer>
+  <p>Music: <span id="credits"></span> by Kevin MacLeod (<a href="https://incompetech.com">incompetech.com</a>). Licensed under <a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons: By Attribution 4.0</a>. Converted and cut into pieces for this page.</p>
+  <p>The player keeps the songs in your browser for up to two weeks, so they don't have to be downloaded again. <button id="clear" style="padding:0;text-decoration:underline">Remove them</button></p>
+</footer>
+
+<script type="module">
+  import { Player } from './player/player.js';
+
+  // Each has its own folder, made with `npm run convert -- --waveform`.
+  const songs = [
+    { dir: 'songs/fluffing-a-duck', title: 'Fluffing a Duck' },
+    { dir: 'songs/sneaky-snitch', title: 'Sneaky Snitch' },
+    { dir: 'songs/monkeys-spinning-monkeys', title: 'Monkeys Spinning Monkeys' },
+    { dir: 'songs/local-forecast-elevator', title: 'Local Forecast - Elevator' },
+  ];
+  const RATE = 48000; // what the songs were converted to
+
+  const $ = id => document.getElementById(id);
+  const time = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+  const set = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+
+  $('credits').textContent = songs.map(({ title }) => `“${title}”`).join(', ');
+  // On GitHub Pages the address says which project this is.
+  const [owner, host] = location.hostname.split('.'), repository = location.pathname.split('/')[1];
+  if (host === 'github' && repository) {
+    $('project').href = `https://github.com/${owner}/${repository}`;
+    $('project').hidden = false;
+  }
+
+  try {
+    const context = new AudioContext({ sampleRate: RATE });
+    const player = await Player.open(context, songs.map(song => `${song.dir}/manifest.json`));
+    window.player = player; // to try things in the console
+    $('files').textContent = player.tracks.reduce((sum, song) => sum + song.chunks.length, 0);
+
+    const buttons = songs.map(({ title }, n) => {
+      const button = document.createElement('button'), item = document.createElement('li'), length = document.createElement('span');
+      length.textContent = time(player.tracks[n].totalSamples / RATE * 1000);
+      button.append(title, length);
+      button.onclick = () => { player.select(n); play(); };
+      item.append(button);
+      $('list').append(item);
+      return button;
+    });
+
+    // --- Waveform
+
+    /** For every point of a song, how far it goes from silence, from 0 to 127. The lowest and highest of both channels count. */
+    const waves = songs.map(() => null);
+    async function loadWave(n) {
+      const { waveform, channels, totalSamples } = player.tracks[n];
+      const response = await fetch(`${songs[n].dir}/${waveform.file}`);
+      if (!response.ok) throw new Error(`${response.status} for the waveform`);
+      const data = new Int8Array(await response.arrayBuffer()), points = Math.ceil(totalSamples / waveform.samplesPerPoint);
+      return Uint8Array.from({ length: points }, (_, p) => {
+        let most = 0;
+        for (let c = 0; c < channels; c++) most = Math.max(most, -data[c * 3 * points + p], data[(c * 3 + 1) * points + p]);
+        return most;
+      });
+    }
+
+    function drawWave() {
+      const n = player.track, wave = waves[n], { chunkSamples, totalSamples } = player.tracks[n];
+      if (wave === null) {
+        waves[n] = []; // on its way
+        // Without it everything still works, so it isn't worth an error.
+        loadWave(n).then(loaded => { waves[n] = loaded; if (n === player.track) drawWave(); }, () => {});
+      }
+      const style = getComputedStyle(document.documentElement), { clientWidth: width, clientHeight: height } = $('rest'), dpr = devicePixelRatio;
+      const loudest = wave?.length ? wave.reduce((a, b) => Math.max(a, b), 1) : 1, bars = Math.floor(width / 4);
+      for (const [canvas, color] of [[$('rest'), '--dim'], [$('played'), '--accent']]) {
+        canvas.width = width * dpr;
+        canvas.height = height * dpr;
+        const draw = canvas.getContext('2d');
+        draw.scale(dpr, dpr);
+        // The canvas doesn't know light-dark(), so let the browser work out the color.
+        canvas.style.color = `var(${color})`;
+        draw.fillStyle = getComputedStyle(canvas).color;
+        for (let bar = 0; bar < bars; bar++) {
+          let most = 0;
+          if (wave?.length) for (let p = Math.floor(bar / bars * wave.length); p < (bar + 1) / bars * wave.length; p++) most = Math.max(most, wave[p] ?? 0);
+          const tall = Math.max(2, most / loudest * (height - 20));
+          draw.fillRect(bar * width / bars, (height - tall) / 2, 2.5, tall);
+        }
+        for (let at = chunkSamples; at < totalSamples; at += chunkSamples) draw.fillRect(at / totalSamples * width, 0, 1, height);
+      }
+    }
+    new ResizeObserver(drawWave).observe($('rest'));
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawWave);
+    player.on('track', drawWave);
+
+    // --- Controls
+
+    const active = () => player.state === 'playing' || player.state === 'buffering';
+    function play() {
+      // So an iPhone on silent plays it too, like a music app.
+      if ('audioSession' in navigator) navigator.audioSession.type = 'playback';
+      player.play();
+    }
+    const toggle = () => active() ? player.pause() : play();
+    $('play').onclick = toggle;
+    $('next').onclick = () => player.next();
+    $('previous').onclick = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
+    $('join').onclick = () => {
+      // From 3 seconds before it. After the last one, the first again.
+      const { chunkSamples, chunks } = player.manifest, length = chunkSamples / RATE * 1000;
+      let join = Math.floor((player.position + 3001) / length) + 1;
+      if (join >= chunks.length) join = 1;
+      player.seek(join * length - 3000);
+      play();
+    };
+
+    $('bar').oninput = () => player.scrub($('bar').value * player.duration);
+    // There is no `change` if you let go exactly where you started.
+    $('bar').onchange = $('bar').onpointerup = $('bar').onpointercancel = () => player.endScrub();
+    addEventListener('keydown', event => {
+      const step = { ArrowLeft: -5000, ArrowRight: 5000 }[event.key];
+      if (event.key === ' ' && !event.target.closest('button, a')) toggle();
+      else if (step && event.target === $('bar')) player.seek(player.position + step);
+      else return;
+      event.preventDefault();
+    });
+
+    for (const button of document.querySelectorAll('.hold')) {
+      const rate = Number(button.dataset.rate);
+      button.onpointerdown = event => { button.setPointerCapture(event.pointerId); player.wind(rate); };
+      button.onlostpointercapture = () => player.wind(0);
+      button.oncontextmenu = event => event.preventDefault();
+      button.onkeydown = event => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) player.wind(rate); };
+      button.onkeyup = button.onblur = () => player.wind(0);
+    }
+
+    $('clear').onclick = async () => {
+      player.close();
+      await Player.clearDisk();
+      await context.close();
+      $('clear').parentElement.textContent = 'The songs are gone from your browser. Reload the page to listen again.';
+      for (const control of document.querySelectorAll('main button, main input')) control.disabled = true;
+    };
+
+    // --- What you see
+
+    let error = '', on = false, waiting = 0;
+    player.on('error', problem => { error = 'A part of this song is missing.'; console.error(problem); });
+    player.on('state', ({ to }) => {
+      if (to !== 'failed') error = '';
+      waiting = to === 'buffering' ? performance.now() : 0;
+    });
+    (function show() {
+      const { state, track, position, duration } = player;
+      // While you drag or wind, the button keeps showing what it goes back to.
+      if (state !== 'scrubbing' && state !== 'winding') on = active();
+      set($('title'), songs[track].title);
+      // Only once it takes a while.
+      set($('state'), error || (waiting && performance.now() - waiting > 500 ? 'Waiting for the connection' : ''));
+      if (state !== 'scrubbing') $('bar').value = position / duration;
+      $('bar').setAttribute('aria-valuetext', `${time(position)} of ${time(duration)}`);
+      $('played').style.clipPath = `inset(0 ${100 - position / duration * 100}% 0 0)`;
+      set($('now'), time(position));
+      set($('length'), time(duration));
+      $('icon').setAttribute('d', on ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M7 4v16l13-8z');
+      $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+      buttons.forEach((button, n) => button.setAttribute('aria-current', n === track));
+      requestAnimationFrame(show);
+    })();
+  } catch (problem) {
+    console.error(problem);
+    $('title').textContent = 'The songs couldn\'t be loaded';
+    $('state').textContent = 'Reload the page to try again';
+  }
+</script>
+</html>

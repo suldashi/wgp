@@ -15,26 +15,28 @@ const RATES = [44100, 48000] as const;
 const POINT = 250;
 /** How many chunks are encoded at the same time, each by its own ffmpeg. */
 const ENCODERS = 4;
+/** What ffmpeg calls the containers we accept: MP3, WAV, FLAC, Ogg, AAC, and M4A or MP4. None of them can open other files, as a playlist would. */
+const FORMATS = ['mp3', 'wav', 'flac', 'ogg', 'aac', 'mov'];
 
-/** ffmpeg ran, but couldn't make sense of the audio. Any other error isn't about the file: a full disk, or an ffmpeg that is missing or was stopped. */
+/** ffprobe or ffmpeg ran, but couldn't make sense of the audio. Any other error isn't about the file: a full disk, or a program that is missing or was stopped. */
 export class UnreadableAudio extends Error {}
 
-/** `Failure` is the error to give if ffmpeg says that it failed. */
-function ffmpeg(args: string[], Failure: new (message: string) => Error, signal?: AbortSignal) {
+/** `Failure` is the error to give if the program says that it failed. */
+function run(program: 'ffmpeg' | 'ffprobe', args: string[], Failure: new (message: string) => Error, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const child = spawn('ffmpeg', ['-v', 'error', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(program, ['-v', 'error', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
   let errors = '';
   child.stderr.on('data', data => { errors = (errors + data).slice(-2000); });
-  // If ffmpeg quits early, its exit code says why. The broken pipe adds nothing.
+  // If it quits early, its exit code says why. The broken pipe adds nothing.
   child.stdin.on('error', () => {});
-  // Not SIGTERM, which an ffmpeg that hangs may not listen to.
+  // Not SIGTERM, which a program that hangs may not listen to.
   const stop = () => child.kill('SIGKILL');
   signal?.addEventListener('abort', stop);
   const done = once(child, 'close').then(([code, killedBy]) => {
     // Then there is no exit code, and what it made so far looks like a shorter song.
     if (killedBy) {
       signal?.throwIfAborted();
-      throw new Error(`ffmpeg was stopped by ${killedBy}. ${errors}`.trim());
+      throw new Error(`${program} was stopped by ${killedBy}. ${errors}`.trim());
     }
     if (code) throw new Failure(errors.trim());
   }).finally(() => signal?.removeEventListener('abort', stop));
@@ -43,11 +45,26 @@ function ffmpeg(args: string[], Failure: new (message: string) => Error, signal?
   return { child, done };
 }
 
+/** What the file itself says about its first audio track, whatever its name. `seconds` is missing if it doesn't say. */
+async function probe(source: string, signal?: AbortSignal) {
+  const { child, done } = run('ffprobe', [
+    '-format_whitelist', FORMATS.join(), '-select_streams', 'a:0', '-show_entries', 'format=format_name,duration:stream=channels', '-of', 'json', `file:${source}`,
+  ], UnreadableAudio, signal);
+  let json = '';
+  for await (const data of child.stdout) json += data;
+  await done;
+  const { streams, format: { format_name, duration } } = JSON.parse(json) as { streams: { channels?: number }[]; format: { format_name: string; duration?: string } };
+  // Some have several names, such as `mov,mp4,m4a`.
+  const format = format_name.split(',').find(name => FORMATS.includes(name)), channels = streams[0]?.channels;
+  if (!format || !channels) throw new UnreadableAudio('The file has no sound in it.');
+  return { format, channels, seconds: Number(duration) || undefined };
+}
+
 /** Yields the song's samples as floats, channels interleaved, one chunk at a time. */
 async function* decode(source: string, format: string, channels: number, rate: number, chunkSamples: number, signal?: AbortSignal) {
   // Naming the format stops ffmpeg from guessing one that can open other files, such as a playlist.
   // Without `file:` it takes a name like `live: one.wav` for an address.
-  const { child, done } = ffmpeg(['-f', format, '-i', `file:${source}`, '-map', '0:a:0', '-ac', `${channels}`, '-ar', `${rate}`, '-f', 'f32le', '-'], UnreadableAudio, signal);
+  const { child, done } = run('ffmpeg', ['-f', format, '-i', `file:${source}`, '-map', '0:a:0', '-ac', `${channels}`, '-ar', `${rate}`, '-f', 'f32le', '-'], UnreadableAudio, signal);
   child.stdin.end();
   try {
     let samples = new Float32Array(chunkSamples * channels), bytes = Buffer.from(samples.buffer), filled = 0;
@@ -75,7 +92,7 @@ async function* decode(source: string, format: string, channels: number, rate: n
 async function encode(parts: Float32Array[], channels: number, rate: number, dir: string, file: string, signal?: AbortSignal): Promise<Chunk> {
   const path = join(dir, file);
   // Without -xerror it calls it a success when the disk is full, and leaves an empty file.
-  const { child, done } = ffmpeg(['-xerror', '-f', 'f32le', '-ar', `${rate}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', '-y', `file:${path}`], Error, signal);
+  const { child, done } = run('ffmpeg', ['-xerror', '-f', 'f32le', '-ar', `${rate}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', '-y', `file:${path}`], Error, signal);
   for (const part of parts) child.stdin.write(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
   child.stdin.end();
   await done;
@@ -123,21 +140,22 @@ function measure(samples: Float32Array, channels: number, channel: number) {
 }
 
 /**
- * Cuts a song into chunks in `dir`. The manifest is written last, so if it's there, so is everything else.
+ * Cuts a song into chunks in `dir`, which has to exist. The manifest is written last, so if it's there, so is everything else.
  * With `waveform` it also measures the song, for apps that draw it.
  * `sampleRate` is 48000 by default. The player's `AudioContext` has to be made with the same one.
  * `chunkSeconds` is how long the chunks are, from 5 to 60, and 10 by default. It is rounded to a whole number of points of the waveform.
+ * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
  * `signal` stops it, for example after a while with `AbortSignal.timeout(ms)`. It then rejects with the signal's reason, once ffmpeg is gone.
  */
 export async function makeChunks(
-  source: string, format: string, sourceChannels: number, dir: string,
+  source: string, dir: string,
   { waveform = false, sampleRate = 48000, chunkSeconds = 10, signal }: { waveform?: boolean; sampleRate?: typeof RATES[number]; chunkSeconds?: number; signal?: AbortSignal } = {},
-): Promise<Manifest> {
+): Promise<{ manifest: Manifest; reportedSeconds: number | undefined }> {
   if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
   if (!(chunkSeconds >= SHORTEST && chunkSeconds <= LONGEST)) throw new Error(`Chunks have to be ${SHORTEST} to ${LONGEST} seconds long, not ${chunkSeconds}.`);
-  if (!(Number.isInteger(sourceChannels) && sourceChannels > 0)) throw new Error(`The number of channels has to be 1 or more, not ${sourceChannels}.`);
+  const found = await probe(source, signal);
   const chunkSamples = Math.round(sampleRate * chunkSeconds / POINT) * POINT, overlapSamples = Math.round(sampleRate * OVERLAP);
-  const channels = Math.min(2, sourceChannels), chunks: Promise<Chunk>[] = [];
+  const channels = Math.min(2, found.channels), chunks: Promise<Chunk>[] = [];
   // Three lists per channel, in the order the manifest describes.
   const points: Uint8Array[][] = Array.from({ length: channels * 3 }, () => []);
   let totalSamples = 0;
@@ -159,7 +177,7 @@ export async function makeChunks(
     before = current.subarray(-overlap);
   }
   try {
-    for await (const samples of decode(source, format, channels, sampleRate, chunkSamples, signal)) {
+    for await (const samples of decode(source, found.format, channels, sampleRate, chunkSamples, signal)) {
       if (waveform) for (let c = 0; c < channels; c++) measure(samples, channels, c).forEach((list, i) => points[c * 3 + i]!.push(list));
       await write(samples);
       current = samples;
@@ -185,5 +203,5 @@ export async function makeChunks(
   const path = join(dir, 'manifest.json');
   await writeFile(`${path}.part`, JSON.stringify(manifest));
   await rename(`${path}.part`, path);
-  return manifest;
+  return { manifest, reportedSeconds: found.seconds };
 }

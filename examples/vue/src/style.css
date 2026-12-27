@@ -1,0 +1,11 @@
+/* What all components share. Everything else is in the component itself. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f3f5ee, #14211d); --ink: light-dark(#17302a, #e6efe6); --dim: light-dark(#5b6f67, #93a89e);
+  --line: light-dark(#cbd5c8, #2c403a); --accent: light-dark(#d4371c, #ff7a5c); --on-accent: light-dark(#fff, #14211d);
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 32rem; padding: clamp(1.5rem, 8vw, 4rem) 1.25rem; background: var(--paper); color: var(--ink); font: 1.0625rem/1.5 system-ui, sans-serif; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: .35; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

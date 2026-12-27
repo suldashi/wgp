@@ -23,9 +23,10 @@ for (const [RATE, chunkSeconds] of [[48000, undefined], [44100, undefined], [441
     await writeFile(raw, song);
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '2', '-i', raw, '-c:a', 'pcm_f32le', source]);
 
-    const manifest = await makeChunks(source, 'wav', 2, dir, { waveform: true, sampleRate: RATE, chunkSeconds }), waveform = manifest.waveform!;
+    const { manifest, reportedSeconds } = await makeChunks(source, dir, { waveform: true, sampleRate: RATE, chunkSeconds }), waveform = manifest.waveform!;
     assert.deepEqual(JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), manifest);
     assert.deepEqual([manifest.sampleRate, manifest.totalSamples], [RATE, total]);
+    assert.ok(Math.abs(reportedSeconds! - total / RATE) < .001);
     assert.ok(Math.abs(manifest.chunkSamples / RATE - (chunkSeconds ?? 10)) < .003);
     assert.equal(manifest.chunkSamples % waveform.samplesPerPoint, 0, 'or the points would drift');
     assert.deepEqual(manifest.chunks.map(chunk => chunk.file), Array.from({ length: chunkSeconds ? 4 : 3 }, (_, n) => `${n}.mp3`));
@@ -69,11 +70,11 @@ for (const [RATE, chunkSeconds] of [[48000, undefined], [44100, undefined], [441
 });
 
 test('a sample rate that MP3 may not have is refused', async () => {
-  await assert.rejects(makeChunks('song.wav', 'wav', 1, '.', { sampleRate: 96000 as 48000 }), /44100 or 48000, not 96000/);
+  await assert.rejects(makeChunks('song.wav', '.', { sampleRate: 96000 as 48000 }), /44100 or 48000, not 96000/);
 });
 
 test('chunks that are too short or too long are refused', async () => {
-  for (const chunkSeconds of [0, 4.9, 61, NaN]) await assert.rejects(makeChunks('song.wav', 'wav', 1, '.', { chunkSeconds }), /5 to 60 seconds/);
+  for (const chunkSeconds of [0, 4.9, 61, NaN]) await assert.rejects(makeChunks('song.wav', '.', { chunkSeconds }), /5 to 60 seconds/);
 });
 
 test('the waveform is only made when asked for', async () => {
@@ -81,7 +82,7 @@ test('the waveform is only made when asked for', async () => {
   try {
     const source = join(dir, 'song.wav'), args = ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', source];
     execFileSync('ffmpeg', args);
-    const manifest = await makeChunks(source, 'wav', 1, dir);
+    const { manifest } = await makeChunks(source, dir);
     assert.ok(!('waveform' in manifest));
     assert.deepEqual((await readdir(dir)).sort(), ['0.mp3', 'manifest.json', 'song.wav']);
     assert.equal(await openSongFile(dir, 'waveform.bin'), null);
@@ -101,7 +102,7 @@ test('a sound that goes on from one song into the next has no click where they j
       await mkdir(song);
       await writeFile(raw, Float32Array.from({ length }, (_, i) => .5 * Math.sin(tone * (from + i))));
       execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '1', '-i', raw, '-c:a', 'pcm_f32le', source]);
-      const { chunks, overlapSamples } = await makeChunks(source, 'wav', 1, song);
+      const { manifest: { chunks, overlapSamples } } = await makeChunks(source, song);
       for (const { file } of chunks) {
         const data = execFileSync('ffmpeg', ['-v', 'error', '-i', join(song, file), '-f', 'f32le', '-'], { maxBuffer: 1e8 });
         pcm.push(new Float32Array(new Uint8Array(data).buffer).subarray(overlapSamples, -overlapSamples));
@@ -144,7 +145,7 @@ for (const [what, script, message] of [
   // The real ffmpeg, which can't write more than 100 KB. It gets the same kind of error from a full disk.
   ['there is no room for a chunk', 'if [[ "$*" == *1.mp3 ]]; then trap "" XFSZ; ulimit -f 100; fi', /1\.mp3/],
 ] as const) test(`no manifest, and the song isn't blamed, when ${what}`, () => withSong(async (dir, source) => {
-  await assert.rejects(makeChunks(source, 'wav', 1, dir), (error: Error) => {
+  await assert.rejects(makeChunks(source, dir), (error: Error) => {
     assert.ok(!(error instanceof UnreadableAudio));
     assert.match(error.message, message);
     return true;
@@ -152,18 +153,47 @@ for (const [what, script, message] of [
   assert.ok(!(await readdir(dir)).some(file => file.startsWith('manifest')));
 }, script));
 
-test('without ffmpeg the song isn\'t blamed', () => withSong(async (dir, source) => {
+test('without ffmpeg and ffprobe the song isn\'t blamed', () => withSong(async (dir, source) => {
   process.env.PATH = join(dir, 'nothing');
-  await assert.rejects(makeChunks(source, 'wav', 1, dir), { code: 'ENOENT' });
+  await assert.rejects(makeChunks(source, dir), { code: 'ENOENT' });
 }));
 
 test('a file that isn\'t audio, or has no sound, is unreadable', () => withSong(async (dir, source) => {
   const text = join(dir, 'text'), silent = join(dir, 'empty.wav');
   await writeFile(text, 'hello');
   await writeFile(silent, (await readFile(source)).subarray(0, 78)); // only the header
-  for (const [file, format] of [[text, 'mp3'], [text, 'wav'], [silent, 'wav'], [source, 'flac']] as const) {
-    await assert.rejects(makeChunks(file, format, 1, dir), UnreadableAudio, `${file} as ${format}`);
+  for (const file of [text, silent]) await assert.rejects(makeChunks(file, dir), UnreadableAudio, file);
+}));
+
+test('the format and channels come from the file, not from its name', () => withSong(async (dir, source) => {
+  for (const [format, encoder, channels] of [['mp3', 'libmp3lame', 1], ['flac', 'flac', 2], ['ogg', 'flac', 1], ['adts', 'aac', 2], ['mp4', 'aac', 1]] as const) {
+    const file = join(dir, 'upload.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-t', '2', '-ac', `${channels}`, '-c:a', encoder, '-f', format, file]);
+    const { manifest } = await makeChunks(file, dir);
+    assert.equal(manifest.channels, channels, format);
+    assert.ok(Math.abs(manifest.totalSamples / RATE - 2) < .1, format);
   }
+}));
+
+test('a playlist that calls itself a song is refused, so it can\'t open other files', () => withSong(async (dir, source) => {
+  execFileSync('ffmpeg', ['-v', 'error', '-i', source, join(dir, 'secret.aac')]);
+  for (const [name, text] of [
+    ['hls.mp3', '#EXTM3U\n#EXT-X-TARGETDURATION:30\n#EXTINF:30,\nsecret.aac\n#EXT-X-ENDLIST\n'],
+    ['concat.mp3', 'ffconcat version 1.0\nfile secret.aac\n'],
+  ] as const) {
+    await writeFile(join(dir, name), text);
+    await assert.rejects(makeChunks(join(dir, name), dir), UnreadableAudio, name);
+  }
+}));
+
+test('a file that was cut off still says how long it was', () => withSong(async (dir, source) => {
+  const whole = join(dir, 'whole.flac'), cut = join(dir, 'cut.flac');
+  execFileSync('ffmpeg', ['-v', 'error', '-i', source, whole]);
+  const data = await readFile(whole);
+  await writeFile(cut, data.subarray(0, data.length * .6));
+  const { manifest, reportedSeconds } = await makeChunks(cut, dir);
+  assert.equal(reportedSeconds, 30);
+  assert.ok(manifest.totalSamples / RATE < 25);
 }));
 
 test('a song of a few samples, one with many channels, and a name with a colon', () => withSong(async (dir, source) => {
@@ -172,22 +202,18 @@ test('a song of a few samples, one with many channels, and a name with a colon',
     return join(dir, name);
   };
   for (const samples of [1, 2, 77]) {
-    const manifest = await makeChunks(make(`${samples}.wav`, '-af', `aresample=48000,atrim=end_sample=${samples}`), 'wav', 1, dir);
+    const { manifest } = await makeChunks(make(`${samples}.wav`, '-af', `aresample=48000,atrim=end_sample=${samples}`), dir);
     assert.deepEqual([manifest.totalSamples, manifest.chunks.length], [samples, 1]);
     const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', join(dir, '0.mp3'), '-f', 'f32le', '-']);
     assert.equal(pcm.length / 4, samples + 2 * manifest.overlapSamples);
   }
-  assert.equal((await makeChunks(make('six.wav', '-t', '1', '-ac', '6'), 'wav', 6, dir)).channels, 2);
+  assert.equal((await makeChunks(make('six.wav', '-t', '1', '-ac', '6'), dir)).manifest.channels, 2);
 
   const here = process.cwd();
   make('live: one.wav', '-t', '1');
   process.chdir(dir);
-  try { assert.equal((await makeChunks('live: one.wav', 'wav', 1, '.')).totalSamples, RATE); } finally { process.chdir(here); }
+  try { assert.equal((await makeChunks('live: one.wav', '.')).manifest.totalSamples, RATE); } finally { process.chdir(here); }
 }));
-
-test('a wrong number of channels is refused', async () => {
-  for (const channels of [0, -1, 1.5, NaN]) await assert.rejects(makeChunks('song.wav', 'wav', channels, '.'), /number of channels/);
-});
 
 test('only the files of a song can be opened', () => withSong(async dir => {
   const song = join(dir, 'song');
@@ -203,14 +229,14 @@ test('only the files of a song can be opened', () => withSong(async dir => {
 
 for (const [what, when] of [['reads the song', '!='], ['writes a chunk', '==']] as const) test(`a signal stops an ffmpeg that hangs while it ${what}`, () => withSong(async (dir, source) => {
   // Longer than ffmpeg needs to get there.
-  await assert.rejects(makeChunks(source, 'wav', 1, dir, { signal: AbortSignal.timeout(1500) }), { name: 'TimeoutError' });
+  await assert.rejects(makeChunks(source, dir, { signal: AbortSignal.timeout(1500) }), { name: 'TimeoutError' });
   const pid = Number(await readFile(join(dir, 'bin/pid'), 'utf8'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'it is still running');
   assert.ok(!(await readdir(dir)).some(file => file.startsWith('manifest')));
 }, `if [[ "$*" ${when} *${when === '==' ? '1' : ''}.mp3 ]]; then echo $$ > "$(dirname "$0")/pid"; trap "" TERM; exec sleep 20; fi`));
 
 test('a signal that has already gone off, and one that never does', () => withSong(async (dir, source) => {
-  await assert.rejects(makeChunks(source, 'wav', 1, dir, { signal: AbortSignal.abort(new Error('changed my mind')) }), /changed my mind/);
+  await assert.rejects(makeChunks(source, dir, { signal: AbortSignal.abort(new Error('changed my mind')) }), /changed my mind/);
   assert.deepEqual(await readdir(dir), ['song.wav']);
-  assert.equal((await makeChunks(source, 'wav', 1, dir, { signal: new AbortController().signal })).chunks.length, 3);
+  assert.equal((await makeChunks(source, dir, { signal: new AbortController().signal })).manifest.chunks.length, 3);
 }));

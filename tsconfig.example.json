@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "declaration": false,
+    "rootDir": "src",
+    "outDir": "examples/static/player"
+  },
+  "include": [],
+  "files": ["src/player.ts"]
+}
