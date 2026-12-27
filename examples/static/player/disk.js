@@ -4,10 +4,13 @@ const DAY = 24 * 60 * 60 * 1000;
 const OPEN_WITHIN = 1000, READ_WITHIN = 2000;
 function connect() {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open('wgp', 1);
+        const request = indexedDB.open('wgp', 2);
         request.onupgradeneeded = () => {
+            // What version 1 of this kept is of no use any more.
+            for (const name of [...request.result.objectStoreNames])
+                request.result.deleteObjectStore(name);
             request.result.createObjectStore('files');
-            request.result.createObjectStore('entries', { keyPath: 'sha256' });
+            request.result.createObjectStore('entries', { keyPath: 'key' });
         };
         request.onsuccess = () => {
             // Another tab may have a newer version of this code.
@@ -45,7 +48,7 @@ export async function clearDisk() {
     }
 }
 /**
- * Files kept between visits, found by their hash. Nothing here ever fails: without a file, the player asks the server.
+ * Files kept between visits, found by a key. Nothing here ever fails: without a file, the player asks the server.
  * When there is no more room, the files unused for longest go first.
  */
 export class Disk {
@@ -87,14 +90,15 @@ export class Disk {
     constructor(db, limit, entries) {
         this.db = db;
         this.limit = limit;
-        this.entries = new Map(entries.map(entry => [entry.sha256, entry]));
+        this.entries = new Map(entries.map(entry => [entry.key, entry]));
     }
-    has(sha256) { return this.entries.has(sha256); }
-    async get(sha256) {
-        const entry = this.entries.get(sha256);
-        if (!entry || this.closed)
+    /** Also looks at the size, in case another version of wgp divided the same MP3 differently. */
+    has(key, bytes) { return this.entries.get(key)?.bytes === bytes; }
+    async get(key, bytes) {
+        const entry = this.entries.get(key);
+        if (entry?.bytes !== bytes || this.closed)
             return;
-        const file = await within(READ_WITHIN, transact(this.db, 'readonly', files => files.get(sha256)).catch(() => undefined));
+        const file = await within(READ_WITHIN, transact(this.db, 'readonly', files => files.get(key)).catch(() => undefined));
         if (file === null)
             return;
         if (file?.byteLength !== entry.bytes)
@@ -103,23 +107,17 @@ export class Disk {
         this.change((_, entries) => { entries.put(entry); });
         return file;
     }
-    /** Stores a file, if it is what its hash says. */
-    async put(sha256, file) {
-        if (file.byteLength > this.limit)
+    /** Stores a file, in place of one with the same key. */
+    put(key, file) {
+        if (this.closed || file.byteLength > this.limit)
             return;
-        // Browsers only offer this on https and localhost.
-        const digest = await globalThis.crypto?.subtle?.digest('SHA-256', file).catch(() => null);
-        if (digest && Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') !== sha256)
-            return;
-        if (this.closed)
-            return;
-        const entry = { sha256, bytes: file.byteLength, used: Date.now() };
-        this.entries.set(sha256, entry);
+        const entry = { key, bytes: file.byteLength, used: Date.now() };
+        this.entries.set(key, entry);
         this.tidy();
-        this.change((files, entries) => { files.put(file, sha256); entries.put(entry); }, () => { this.entries.delete(sha256); });
+        this.change((files, entries) => { files.put(file, key); entries.put(entry); }, () => { this.entries.delete(key); });
     }
-    delete(sha256) {
-        const entry = this.entries.get(sha256);
+    delete(key) {
+        const entry = this.entries.get(key);
         if (entry)
             this.remove([entry]);
     }
@@ -142,11 +140,11 @@ export class Disk {
     remove(old) {
         if (!old.length)
             return;
-        for (const { sha256 } of old)
-            this.entries.delete(sha256);
-        this.change((files, entries) => { for (const { sha256 } of old) {
-            files.delete(sha256);
-            entries.delete(sha256);
+        for (const { key } of old)
+            this.entries.delete(key);
+        this.change((files, entries) => { for (const { key } of old) {
+            files.delete(key);
+            entries.delete(key);
         } });
     }
     change(act, failed = () => { }) {

@@ -1,6 +1,7 @@
 import { after } from './beat.ts';
 import type { Disk } from './disk.ts';
-import type { Chunk, Manifest } from './manifest.ts';
+import { decoderSkip } from './delay.ts';
+import { type Chunk, decodeManifest, type Manifest, OtherVersion } from './manifest.ts';
 import { download, type Fetch, Refused, retryDelay, sleep } from './net.ts';
 
 /**
@@ -18,7 +19,7 @@ const MANIFEST_TRIES = 4, MANIFESTS_AT_ONCE = 4;
 const STAY = 10_000;
 
 /** A chunk of one song in the playlist. A song that is in it twice has these twice. */
-export type Piece = Chunk & { url: URL };
+export type Piece = Chunk & { url: URL; /** What the disk calls it. With the sample rate, because the same MP3 is divided differently for another one. */ key: string };
 export type Song = { manifest: Manifest; pieces: Piece[] };
 
 async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
@@ -26,11 +27,11 @@ async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
     try {
       const response = await download(fetch, url, signal);
       // A response that an app made itself has no address. Then it's the one we asked for, relative to the page.
-      return { manifest: JSON.parse(new TextDecoder().decode(response.file)) as Manifest, url: new URL(response.url || url, globalThis.document?.baseURI) };
+      return { manifest: decodeManifest(response.file), url: new URL(response.url || url, globalThis.document?.baseURI) };
     } catch (error) {
       const status = error instanceof Refused ? error.status : 0, hold = error instanceof Refused ? error.hold : 0, wait = retryDelay(tries - 1);
       // The app is waiting, so it hears at once if asking again won't help, or not soon.
-      const pointless = status >= 400 && status < 500 && status !== 408 && status !== 429;
+      const pointless = error instanceof OtherVersion || status >= 400 && status < 500 && status !== 408 && status !== 429;
       if (signal.aborted || pointless || hold > STAY || tries === MANIFEST_TRIES) throw error;
       await sleep(Math.max(wait, hold), signal);
     }
@@ -39,9 +40,9 @@ async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
 
 async function loadSong(address: string, fetch: Fetch, signal: AbortSignal): Promise<Song> {
   const { manifest, url } = await loadManifest(address, fetch, signal);
-  if (manifest.version !== 4) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
-  // Names in the manifest are relative to where it came from, also after a redirect.
-  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, url) })) };
+  // The name in the manifest is relative to where it came from, also after a redirect.
+  const file = new URL(manifest.file, url), { sha256, sampleRate } = manifest;
+  return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: file, key: `${sha256}:${sampleRate}:${chunk.time}` })) };
 }
 
 /** Loads every manifest, or rejects if one can't be loaded, or when `signal` says so. */
@@ -73,6 +74,8 @@ export class Loader {
   onerror: (piece: Piece, error: unknown) => void = () => {};
   /** A chunk couldn't be loaded for now, and will be tried again. */
   onretry: (piece: Piece, error: unknown) => void = () => {};
+  /** What this browser leaves out at the start of a part of an MP3. Known once a chunk is decoded. */
+  skipped: number | undefined;
   private context: BaseAudioContext;
   private songs: Song[] = [];
   private disk: Disk | null;
@@ -195,9 +198,9 @@ export class Loader {
     around.push([before.at(-1), songs[song]!.manifest]);
     this.near = [];
     this.room = this.memory;
-    for (const [piece, { chunkSamples, overlapSamples, channels }] of around) {
+    for (const [piece, { channels }] of around) {
       // Browsers keep decoded audio as 32-bit floats.
-      const decoded = (chunkSamples + 2 * overlapSamples) * channels * 4;
+      const decoded = (piece ?? center).samples * channels * 4;
       if (this.near.length >= MIN_DECODED && decoded > this.room) break;
       if (piece) this.near.push(piece);
       this.room -= decoded;
@@ -249,7 +252,7 @@ export class Loader {
     // While the server wants to be left alone, only what is needed now is worth asking for.
     const held = performance.now() < this.holdUntil;
     // One at a time, the most urgent first.
-    const urgent = todo.find(n => !this.files.has(n) && (!held || n === this.center || this.disk?.has(n.sha256)));
+    const urgent = todo.find(n => !this.files.has(n) && (!held || n === this.center || this.disk?.has(n.key, n.bytes)));
     if (urgent) {
       // What is needed now shouldn't have to share the connection, unless it may well fail again.
       if (!this.tried.has(urgent)) {
@@ -266,24 +269,24 @@ export class Loader {
     const rest = [...this.wanted].filter(n => !this.files.has(n) && idle(n));
     // Those that failed before come last, so they don't hold up the others.
     const next = rest.find(n => !this.tried.has(n)) ?? rest[0] ?? this.stored.find(n =>
-      !this.files.has(n) && !this.offered.has(n) && !this.disk!.has(n.sha256) && idle(n));
+      !this.files.has(n) && !this.offered.has(n) && !this.disk!.has(n.key, n.bytes) && idle(n));
     if (next !== undefined) void this.download(next);
   }
 
   /** From the disk if it's there, and otherwise from the server. */
   private async download(n: Piece) {
     if (this.downloads.has(n)) return;
-    const request = new AbortController(), { url, sha256 } = n;
+    const request = new AbortController(), { url, key, from, bytes } = n;
     this.downloads.set(n, request);
     // False once it was stopped to make way for something else.
     const wanted = () => this.downloads.get(n) === request && !this.closed;
     try {
-      let file = this.disk?.has(sha256) ? await this.disk.get(sha256) : undefined;
+      let file = this.disk?.has(key, bytes) ? await this.disk.get(key, bytes) : undefined;
       if (!wanted()) return;
       if (!file) {
         // The disk layer does the storing, so the browser shouldn't keep a copy too, which we couldn't limit or clear.
         const cache = this.disk ? 'no-store' : this.suspect.has(n) ? 'reload' : 'default';
-        ({ file } = await download(this.fetch, url, request.signal, { cache }));
+        ({ file } = await download(this.fetch, url, request.signal, { cache }, { from, bytes }));
         if (!wanted()) return;
         // It was cut off, or is something else, such as the login page of a Wi-Fi network.
         if (file.byteLength !== n.bytes) {
@@ -293,7 +296,7 @@ export class Loader {
         this.retries = this.holdUntil = 0;
         if (this.failures.size) this.schedule();
         this.offered.add(n);
-        void this.disk?.put(sha256, file);
+        void this.disk?.put(key, file);
       }
       this.files.set(n, file);
       this.tidy();
@@ -309,6 +312,7 @@ export class Loader {
   private async decode(n: Piece) {
     this.decoding.add(n);
     try {
+      this.skipped ??= await decoderSkip(this.context);
       // Decoding uses up what it is given, so it gets a copy.
       const buffer = await this.context.decodeAudioData(this.files.get(n)!.slice(0));
       this.decoding.delete(n);
@@ -321,7 +325,7 @@ export class Loader {
       if (this.closed) return;
       // It may have arrived damaged. If it does so again, the file itself is.
       this.files.delete(n);
-      this.disk?.delete(n.sha256);
+      this.disk?.delete(n.key);
       const again = this.damaged.has(n);
       this.damaged.add(n);
       this.suspect.add(n);

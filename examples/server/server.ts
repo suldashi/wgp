@@ -7,13 +7,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { openSongFile } from '@suldashi/wgp/serve';
-import { makeChunks, UnreadableAudio } from '@suldashi/wgp/transcode';
+import { prepareSong, UnreadableAudio } from '@suldashi/wgp/transcode';
 
 /** What a page gets to know about a song, next to its manifest. */
 type Song = { id: string; title: string; added: number };
 
 const PORT = 3100, MAX_BYTES = 500e6;
-/** Every song has a folder here, with the upload, its chunks and manifest, and song.json. */
+/** In kbit/s. MP3s with a higher one are encoded again. Set it with `BITRATE=192 node examples/server/server.ts`. */
+const BITRATE = Number(process.env.BITRATE ?? 160);
+/** Serves MP3s exactly as they were uploaded, with their tags. Turn it on with `PRESERVE_MP3=1`. */
+const PRESERVE_MP3 = process.env.PRESERVE_MP3 === '1';
+/** Every song has a folder here, with the upload as it came, the song.mp3 and manifest.bin made from it, and song.json. Only those two are served. */
 const SONGS = join(import.meta.dirname, 'songs');
 await mkdir(SONGS, { recursive: true });
 
@@ -31,7 +35,7 @@ async function addSong(upload: IncomingMessage, title: string): Promise<Song> {
   await mkdir(dir);
   try {
     await pipeline(upload, createWriteStream(original));
-    await makeChunks(original, dir, { signal: AbortSignal.timeout(5 * 60_000) });
+    await prepareSong(original, dir, { bitrate: BITRATE, preserveMp3: PRESERVE_MP3, signal: AbortSignal.timeout(5 * 60_000) });
     const song = { id, title, added: Date.now() };
     await writeFile(join(dir, 'song.json'), JSON.stringify(song));
     return song;
@@ -58,9 +62,9 @@ async function api(request: IncomingMessage, response: ServerResponse) {
 
   const [, id, name] = /^\/api\/songs\/([\w-]+)\/([^/]+)$/.exec(pathname) ?? [];
   // In an app with accounts, check here whether the listener may hear this song.
-  const file = id && name && request.method === 'GET' ? await openSongFile(join(SONGS, id), name) : null;
+  const file = id && name && request.method === 'GET' ? await openSongFile(join(SONGS, id), name, request.headers.range) : null;
   if (!file) return send(response, 404, { error: 'Not found.' });
-  response.writeHead(200, file.headers);
+  response.writeHead(file.status, file.headers);
   await pipeline(file.stream, response).catch(() => {}); // the player often cancels a download
 }
 

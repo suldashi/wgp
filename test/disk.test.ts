@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { IDBFactory } from 'fake-indexeddb';
 import { clearDisk, Disk } from '../src/disk.ts';
-import { Loader, type Song } from '../src/loader.ts';
+import { encodeManifest } from '../src/manifest.ts';
+import { Loader, loadSongs, type Song } from '../src/loader.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** A file of 1000 bytes that says what it is. */
 const file = (name: string) => new TextEncoder().encode(name.padEnd(1000)).buffer as ArrayBuffer;
-const hash = (name: string) => createHash('sha256').update(new Uint8Array(file(name))).digest('hex');
+const key = (name: string) => `song:${name}`;
 const name = (data?: ArrayBuffer) => data && new TextDecoder().decode(data).trim();
 
-let asked: string[], damaged: Set<string>, disks: Disk[];
+let asked: string[], disks: Disk[];
 beforeEach(() => {
-  asked = []; damaged = new Set(); disks = [];
+  asked = []; disks = [];
   Object.assign(globalThis, { indexedDB: new IDBFactory() });
-  mock.method(globalThis, 'fetch', async (url: URL) => {
-    const name = url.pathname.split('/').at(-1)!;
+  mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    // Every song is one file. Its parts are 1000 bytes each.
+    const name = url.pathname.at(-1)! + parseInt(new Headers(init.headers).get('range')!.slice(6)) / 1000;
     asked.push(name);
-    return { ok: true, arrayBuffer: async () => file(damaged.has(name) ? 'damaged' : name) };
+    return { ok: true, status: 206, arrayBuffer: async () => file(name) };
   });
 });
 afterEach(() => { for (const disk of disks) disk.close(); mock.restoreAll(); Reflect.deleteProperty(globalThis, 'indexedDB'); });
@@ -38,14 +39,16 @@ async function until(done: () => boolean) {
 /** Songs `a`, `b` and so on, with this many chunks each. */
 function songs(...counts: number[]): Song[] {
   return counts.map((count, n) => {
-    const chunks = Array.from({ length: count }, (_, c) => 'abc'[n]! + c).map(id => ({ file: id, bytes: 1000, sha256: hash(id) }));
-    return { pieces: chunks.map(chunk => ({ ...chunk, url: new URL(`http://x/${n}/${chunk.file}`) })), manifest: { version: 4, sampleRate: 1000, channels: 1, totalSamples: count * 10_000, chunkSamples: 10_000, overlapSamples: 100, chunks } };
+    const file = 'abc'[n]!, chunks = Array.from({ length: count }, (_, c) => ({ time: c * 10, from: c * 1000, bytes: 1000, skip: 100, samples: 10_200 }));
+    return { pieces: chunks.map(chunk => ({ ...chunk, url: new URL(file, 'http://x/'), key: key(file + chunk.time / 10) })), manifest: { version: 5, sampleRate: 1000, fileRate: 1000, channels: 1, totalSamples: count * 10_000, chunkSamples: 10_000, file, sha256: '', chunks } };
   });
 }
 
 /** Without any memory for files, so that everything beyond the current chunk and the next has to come from the disk. */
 function load(disk: Disk | null, list: Song[]) {
   const decoded: string[] = [], context = { decodeAudioData: async (data: ArrayBuffer) => {
+    // The MP3 that the player has in itself, to find out what the browser leaves out.
+    if (data.byteLength === 576) return { sampleRate: 48000, getChannelData: () => new Float32Array(1) };
     if (name(data) === 'damaged') throw new Error('damaged');
     decoded.push(name(data)!);
     return {};
@@ -56,28 +59,30 @@ function load(disk: Disk | null, list: Song[]) {
   return { loader, decoded, pieces };
 }
 
-test('keeps files between visits, and only if they are what their hash says', async () => {
+test('keeps files between visits, and only gives them for the size they have', async () => {
   const disk = await open();
-  await disk.put(hash('one'), file('one'));
-  await disk.put(hash('two'), file('something else'));
-  assert.deepEqual([disk.has(hash('one')), disk.has(hash('two'))], [true, false]);
-  assert.equal(name(await disk.get(hash('one'))), 'one');
+  disk.put(key('one'), file('one'));
+  disk.put(key('two'), new ArrayBuffer(900));
+  assert.deepEqual([disk.has(key('one'), 1000), disk.has(key('two'), 1000), disk.has(key('two'), 900)], [true, false, true]);
+  assert.equal(name(await disk.get(key('one'), 1000)), 'one');
   disk.close();
   const later = await open();
-  assert.equal(name(await later.get(hash('one'))), 'one');
-  assert.equal(await later.get(hash('two')), undefined);
+  assert.equal(name(await later.get(key('one'), 1000)), 'one');
+  assert.equal(await later.get(key('two'), 1000), undefined);
+  later.put(key('two'), file('two'));
+  assert.equal(name(await later.get(key('two'), 1000)), 'two', 'takes the place of the other one');
 });
 
 test('makes room by forgetting what was unused for longest', async () => {
   const clock = mock.method(Date, 'now', () => 1), disk = await open(3000);
   let now = 1;
   clock.mock.mockImplementation(() => now++);
-  for (const id of ['one', 'two', 'three']) await disk.put(hash(id), file(id));
-  await disk.get(hash('one'));
-  await disk.put(hash('four'), file('four'));
-  const kept = (disk: Disk) => ['one', 'two', 'three', 'four'].filter(id => disk.has(hash(id)));
+  for (const id of ['one', 'two', 'three']) disk.put(key(id), file(id));
+  await disk.get(key('one'), 1000);
+  disk.put(key('four'), file('four'));
+  const kept = (disk: Disk) => ['one', 'two', 'three', 'four'].filter(id => disk.has(key(id), 1000));
   assert.deepEqual(kept(disk), ['one', 'three', 'four']);
-  await disk.get(hash('one'));
+  await disk.get(key('one'), 1000);
   disk.close();
   assert.deepEqual(kept(await open(1000)), ['one'], 'also when the limit is lower next time');
 });
@@ -85,27 +90,27 @@ test('makes room by forgetting what was unused for longest', async () => {
 test('files from when the clock was ahead don\'t stay for good', async () => {
   const start = Date.now(), clock = mock.method(Date, 'now', () => start + 1000 * DAY);
   const disk = await open(2000);
-  for (const id of ['one', 'two']) await disk.put(hash(id), file(id));
+  for (const id of ['one', 'two']) disk.put(key(id), file(id));
   disk.close();
   clock.mock.mockImplementation(() => start);
   const later = await open(2000);
   clock.mock.mockImplementation(() => start + 1);
-  await later.put(hash('new'), file('new'));
-  assert.equal(later.has(hash('new')), true);
-  assert.equal(['one', 'two'].filter(id => later.has(hash(id))).length, 1, 'one made room');
+  later.put(key('new'), file('new'));
+  assert.equal(later.has(key('new'), 1000), true);
+  assert.equal(['one', 'two'].filter(id => later.has(key(id), 1000)).length, 1, 'one made room');
 });
 
 test('forgets what wasn\'t used for two weeks', async () => {
   const start = Date.now(), clock = mock.method(Date, 'now', () => start);
   const later = async (days: number) => { clock.mock.mockImplementation(() => start + days * DAY); disks.at(-1)?.close(); return open(); };
   let disk = await open();
-  for (const id of ['played', 'forgotten']) await disk.put(hash(id), file(id));
+  for (const id of ['played', 'forgotten']) disk.put(key(id), file(id));
   disk = await later(13);
-  assert.equal(name(await disk.get(hash('played'))), 'played');
+  assert.equal(name(await disk.get(key('played'), 1000)), 'played');
   disk = await later(15);
-  assert.deepEqual([disk.has(hash('played')), disk.has(hash('forgotten'))], [true, false]);
+  assert.deepEqual([disk.has(key('played'), 1000), disk.has(key('forgotten'), 1000)], [true, false]);
   disk = await later(28);
-  assert.equal(disk.has(hash('played')), false);
+  assert.equal(disk.has(key('played'), 1000), false);
   // The files themselves went too, not only the record of them.
   const count = await new Promise(resolve => {
     const request = indexedDB.open('wgp');
@@ -117,11 +122,11 @@ test('forgets what wasn\'t used for two weeks', async () => {
 test('clearing removes everything, and so does turning it off', async () => {
   for (const clear of [clearDisk, () => Disk.open(0, 14)]) {
     const disk = await open();
-    await disk.put(hash('one'), file('one'));
+    disk.put(key('one'), file('one'));
     await clear();
-    assert.equal(await disk.get(hash('one')), undefined, 'even for a player that is still open');
+    assert.equal(await disk.get(key('one'), 1000), undefined, 'even for a player that is still open');
     disk.close();
-    assert.equal((await open()).has(hash('one')), false);
+    assert.equal((await open()).has(key('one'), 1000), false);
   }
 });
 
@@ -138,14 +143,14 @@ test('the player does without it if the browser has none, refuses, or never answ
 test('a song is downloaded once, along with the next, and then comes from the disk', async () => {
   const list = songs(5, 3, 3), all = ['a0', 'a1', 'a2', 'a3', 'a4', 'b0', 'b1', 'b2'];
   const first = load(await open(), list);
-  await until(() => all.every(id => disks[0]!.has(hash(id))));
+  await until(() => all.every(id => disks[0]!.has(key(id), 1000)));
   await sleep(30);
   assert.deepEqual(asked, all, 'each once, and nothing of the third song');
   first.loader.close();
 
   asked = [];
   // The same songs, now at another address.
-  const again = load(await open(), songs(5, 3, 3).map(song => ({ ...song, pieces: song.pieces.map(piece => ({ ...piece, url: new URL(piece.file, 'http://elsewhere/') })) })));
+  const again = load(await open(), songs(5, 3, 3).map(song => ({ ...song, pieces: song.pieces.map(piece => ({ ...piece, url: new URL(piece.url.pathname, 'http://elsewhere/') })) })));
   for (const chunk of [3, 6]) {
     again.loader.focus(again.pieces[chunk]!);
     await until(() => !!again.loader.get(again.pieces[chunk]!) && !!again.loader.get(again.pieces[chunk + 1]!));
@@ -156,23 +161,40 @@ test('a song is downloaded once, along with the next, and then comes from the di
   again.loader.close();
 });
 
-test('a disk that is too small, or a file that isn\'t what it should be, isn\'t downloaded again and again', async () => {
-  damaged.add('a4');
+test('a disk that is too small isn\'t downloaded for again and again', async () => {
   const { loader } = load(await open(3000), songs(5, 3));
   await sleep(100);
   assert.deepEqual(asked, ['a0', 'a1', 'a2'], 'no more than fits');
   loader.close();
-  asked = [];
-  const larger = load(await open(), songs(5));
-  await sleep(100);
-  assert.deepEqual(asked, ['a3', 'a4']);
-  assert.equal(disks[1]!.has(hash('a4')), false);
-  larger.loader.close();
+});
+
+test('a part that can\'t be decoded doesn\'t stay on disk', async () => {
+  const disk = await open(), [song] = songs(1);
+  disk.put(key('a0'), file('damaged'));
+  const { loader, pieces } = load(disk, [song!]);
+  await sleep(50);
+  loader.need(pieces[0]!);
+  await until(() => !!loader.get(pieces[0]!));
+  assert.deepEqual(asked, ['a0'], 'downloaded instead');
+  assert.equal(name(await disk.get(key('a0'), 1000)), 'a0');
+  loader.close();
+});
+
+test('what an older version kept is removed', async () => {
+  await new Promise<void>(resolve => {
+    const request = indexedDB.open('wgp', 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore('files').put(file('old'), 'old'); request.result.createObjectStore('entries', { keyPath: 'sha256' }).put({ sha256: 'old', bytes: 1000, used: Date.now() }); };
+    request.onsuccess = () => { request.result.close(); resolve(); };
+  });
+  const disk = await open();
+  assert.equal(disk.has('old', 1000), false);
+  disk.put(key('new'), file('new'));
+  assert.equal(name(await disk.get(key('new'), 1000)), 'new');
 });
 
 test('a disk that stops answering doesn\'t hold up playing', async () => {
   const disk = await open(), [song] = songs(1);
-  await disk.put(hash('a0'), file('a0'));
+  disk.put(key('a0'), file('a0'));
   const silent = () => ({}), store = { get: silent, put: silent, delete: silent };
   Object.assign(disk, { db: { transaction: () => ({ objectStore: () => store }), close() {} } });
   const { loader, pieces } = load(disk, [song!]);
@@ -180,4 +202,14 @@ test('a disk that stops answering doesn\'t hold up playing', async () => {
   await until(() => !!loader.get(pieces[0]!));
   assert.deepEqual(asked, ['a0']);
   loader.close();
+});
+
+test('the same MP3 has other keys at another sample rate, and the same at another address', async () => {
+  const [{ manifest }] = songs(2) as [Song], keys = async (url: string, sampleRate: number) => {
+    const own = (async () => new Response(encodeManifest({ ...manifest, sha256: 'abc', sampleRate, chunkSamples: sampleRate * 5 }))) as typeof fetch;
+    return (await loadSongs([url], own))[0]!.pieces.map(piece => piece.key);
+  };
+  assert.deepEqual(await keys('http://x/manifest.bin', 48000), ['abc:48000:0', 'abc:48000:5']);
+  assert.deepEqual(await keys('http://y/manifest.bin', 48000), ['abc:48000:0', 'abc:48000:5']);
+  assert.deepEqual(await keys('http://x/manifest.bin', 44100), ['abc:44100:0', 'abc:44100:5']);
 });

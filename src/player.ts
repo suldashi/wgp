@@ -48,7 +48,7 @@ export type PlayerEvents = {
 };
 
 export type PlayerOptions = {
-  /** About how much memory to use for audio, in millions of bytes. 64 by default. It always needs room for two chunks, about 8 if they are 10 seconds long. */
+  /** About how much memory to use for audio, in millions of bytes. 64 by default. It always needs room for two chunks of 5 seconds, about 5. */
   memoryMB?: number;
   /** How much to keep on the device, so it doesn't have to be downloaded again. 256 by default. 0 turns it off, and clears it. */
   diskMB?: number;
@@ -60,12 +60,6 @@ export type PlayerOptions = {
 
 /** In milliseconds. */
 const TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
-
-/**
- * Samples of silence that LAME puts at the start of every file, at any rate. The file says so, and most browsers leave them out.
- * Safari doesn't: it gives everything in the file, so the sound would be 12 ms late.
- */
-const ENCODER_DELAY = 576;
 
 /** Plays songs from their chunks, one after the other. Times are in milliseconds within the current song, and always mean what you are hearing. */
 export class Player {
@@ -115,10 +109,10 @@ export class Player {
   private snippetTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
-   * Loads the manifest of one song, or of each song in a playlist, which can be empty. The chunks are expected next to it.
+   * Loads the manifest of one song, or of each song in a playlist, which can be empty. The MP3 is expected next to it.
    *
    * The context must have the sample rate the songs were prepared with, so always make it with one: `new AudioContext({ sampleRate: 48000 })`,
-   * unless you gave `makeChunks` another.
+   * unless you gave `prepareSong` another.
    * It stays yours: `play` resumes it if needed, but only you close it, which closes the player too.
    */
   static async open(context: AudioContext, manifestUrls: string | string[] = [], { memoryMB = 64, diskMB = 256, diskDays = 14, fetch = globalThis.fetch }: PlayerOptions = {}) {
@@ -142,7 +136,7 @@ export class Player {
     this.beat = new Beat(context, () => this.tick());
     this.songs = songs;
     this.fetch = fetch;
-    // At the songs' own rate, chunks are never resampled one by one, which would be audible where they join.
+    // Chunks are laid out for one rate. At any other they wouldn't start on whole samples, which would be audible where they join.
     this.sampleRate = context.sampleRate;
     this.check(songs);
     this.output = this.context.createGain();
@@ -512,10 +506,10 @@ export class Player {
 
   private piece(chunk = this.chunkOf(this.at), track = this.index) { return this.songs[track]!.pieces[chunk]!; }
 
-  /** The sample a decoded chunk begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
-  private bufferStart(buffer: AudioBuffer, chunk: number, { totalSamples, chunkSamples, overlapSamples } = this.song) {
-    const start = chunk * chunkSamples, length = Math.min(chunkSamples, totalSamples - start) + 2 * overlapSamples;
-    return start - overlapSamples - (buffer.length > length ? ENCODER_DELAY : 0);
+  /** The sample of the song that a decoded chunk begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
+  private bufferStart(chunk: number, { chunks, sampleRate, fileRate } = this.song) {
+    const { time, skip } = chunks[chunk]!;
+    return time * sampleRate - skip + Math.round(this.loader.skipped! * sampleRate / fileRate);
   }
 
   private goTo(ms: number) {
@@ -571,7 +565,7 @@ export class Player {
         const from = run.end - start, chunk = this.chunkOf(from, song), buffer = this.loader.get(this.piece(chunk, track));
         // Too late happens at the end of a song, while its last bit is still on its way to the speakers.
         if (!buffer || this.timeOf(run.end) < this.context.currentTime) return;
-        const first = this.bufferStart(buffer, chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
+        const first = this.bufferStart(chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
         run.sound.add(buffer, this.timeOf(run.end), from - first, to - first);
         run.end = start + to;
       }
@@ -640,7 +634,7 @@ export class Player {
     if (this.context.state !== 'running') return false;
     const chunk = this.chunkOf(sample), buffer = this.loader.get(this.piece(chunk));
     if (!buffer) return false;
-    const from = Math.round(sample) - this.bufferStart(buffer, chunk);
+    const from = Math.round(sample) - this.bufferStart(chunk);
     this.lastSnippet?.stop();
     if (from < buffer.length) this.lastSnippet = playSnippet(this.output, buffer, from);
     this.snippetAt = performance.now();

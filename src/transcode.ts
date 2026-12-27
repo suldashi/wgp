@@ -1,27 +1,26 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Chunk, Manifest } from './manifest.ts';
+import { encodeManifest, type Manifest } from './manifest.ts';
+import { BITRATES, CHUNK, DECODER_DELAY, findFrames, FRAME, type Frames, mapSong } from './mp3.ts';
 
-/** In seconds. A whole number of samples at every rate in RATES. */
+/** Sound to add before and after a song when it is encoded, in seconds. Compression is least accurate where a sound starts or stops at once. */
 const OVERLAP = .1;
-/** In seconds. With shorter chunks a jump often lands just before the end of one, and longer ones take too much memory once decoded. */
-const SHORTEST = 5, LONGEST = 60;
 /** ffmpeg would silently change most others, because MP3 doesn't have them. */
 const RATES = [44100, 48000] as const;
-/** Samples per point of the waveform. A chunk has to be a whole number of points at every rate, or the points would drift. */
+/** Samples per point of the waveform. */
 const POINT = 250;
-/** How many chunks are encoded at the same time, each by its own ffmpeg. */
-const ENCODERS = 4;
 /** What ffmpeg calls the containers we accept: MP3, WAV, FLAC, Ogg, AAC, and M4A or MP4. None of them can open other files, as a playlist would. */
 const FORMATS = ['mp3', 'wav', 'flac', 'ogg', 'aac', 'mov'];
+/** An MP3 may be this much over the bitrate before it is encoded again. */
+const TOLERANCE = 1.01;
 
 /** ffprobe or ffmpeg ran, but couldn't make sense of the audio. Any other error isn't about the file: a full disk, or a program that is missing or was stopped. */
 export class UnreadableAudio extends Error {}
 
-/** `Failure` is the error to give if the program says that it failed. */
+/** `Failure` is the error to give if the program says that it failed. `done` gives what it complained about if it didn't. */
 function run(program: 'ffmpeg' | 'ffprobe', args: string[], Failure: new (message: string) => Error, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const child = spawn(program, ['-v', 'error', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -39,6 +38,7 @@ function run(program: 'ffmpeg' | 'ffprobe', args: string[], Failure: new (messag
       throw new Error(`${program} was stopped by ${killedBy}. ${errors}`.trim());
     }
     if (code) throw new Failure(errors.trim());
+    return errors.trim();
   }).finally(() => signal?.removeEventListener('abort', stop));
   // Whoever awaits `done` still gets the error. This only stops Node from exiting before they do.
   done.catch(() => {});
@@ -60,14 +60,16 @@ async function probe(source: string, signal?: AbortSignal) {
   return { format, channels, seconds: Number(duration) || undefined };
 }
 
-/** Yields the song's samples as floats, channels interleaved, one chunk at a time. */
-async function* decode(source: string, format: string, channels: number, rate: number, chunkSamples: number, signal?: AbortSignal) {
+/** Yields samples as floats, channels interleaved, one second at a time. Returns what ffmpeg complained about, although it went on. */
+async function* decode(source: string, format: string, channels: number, rate: number, options: { before?: string[]; after?: string[] }, signal?: AbortSignal) {
   // Naming the format stops ffmpeg from guessing one that can open other files, such as a playlist.
   // Without `file:` it takes a name like `live: one.wav` for an address.
-  const { child, done } = run('ffmpeg', ['-f', format, '-i', `file:${source}`, '-map', '0:a:0', '-ac', `${channels}`, '-ar', `${rate}`, '-f', 'f32le', '-'], UnreadableAudio, signal);
+  const { child, done } = run('ffmpeg', [
+    ...options.before ?? [], '-f', format, '-i', `file:${source}`, '-map', '0:a:0', ...options.after ?? [], '-ac', `${channels}`, '-ar', `${rate}`, '-f', 'f32le', '-',
+  ], UnreadableAudio, signal);
   child.stdin.end();
   try {
-    let samples = new Float32Array(chunkSamples * channels), bytes = Buffer.from(samples.buffer), filled = 0;
+    let samples = new Float32Array(rate * channels), bytes = Buffer.from(samples.buffer), filled = 0;
     for await (const data of child.stdout as AsyncIterable<Buffer>) {
       for (let read = 0; read < data.length;) {
         const copied = data.copy(bytes, filled, read);
@@ -75,29 +77,49 @@ async function* decode(source: string, format: string, channels: number, rate: n
         filled += copied;
         if (filled === bytes.length) {
           yield samples;
-          samples = new Float32Array(chunkSamples * channels);
+          samples = new Float32Array(rate * channels);
           bytes = Buffer.from(samples.buffer);
           filled = 0;
         }
       }
     }
-    await done;
+    const complaints = await done;
     if (filled) yield samples.subarray(0, filled / 4);
+    return complaints;
   } finally {
     child.kill();
   }
 }
 
-// MP3, because every browser decodes it to exactly the samples that went in. iPhones before iOS 18.4 can't read Ogg.
-async function encode(parts: Float32Array[], channels: number, rate: number, dir: string, file: string, signal?: AbortSignal): Promise<Chunk> {
-  const path = join(dir, file);
-  // Without -xerror it calls it a success when the disk is full, and leaves an empty file.
-  const { child, done } = run('ffmpeg', ['-xerror', '-f', 'f32le', '-ar', `${rate}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', '160k', '-f', 'mp3', '-y', `file:${path}`], Error, signal);
-  for (const part of parts) child.stdin.write(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
-  child.stdin.end();
-  await done;
-  const data = await readFile(path);
-  return { file, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+/** Makes an MP3 of a song, with OVERLAP of made-up sound at both ends. Returns how many samples the song itself has. */
+async function encode(source: string, format: string, channels: number, rate: number, bitrate: number, path: string, signal?: AbortSignal) {
+  // Without -xerror it calls it a success when the disk is full.
+  const { child, done } = run('ffmpeg', ['-xerror', '-f', 'f32le', '-ar', `${rate}`, '-ac', `${channels}`, '-i', '-', '-c:a', 'libmp3lame', '-b:a', `${bitrate}k`, '-f', 'mp3', '-y', `file:${path}`], Error, signal);
+  const write = async (samples: Float32Array) => {
+    if (child.stdin.write(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength))) return;
+    // If ffmpeg quits, there is never room again.
+    await Promise.race([new Promise(resolve => { child.stdin.once('drain', resolve); }), done]);
+  };
+  const overlap = Math.round(rate * OVERLAP);
+  let total = 0, tail: Float32Array = new Float32Array(0);
+  try {
+    for await (const samples of decode(source, format, channels, rate, {}, signal)) {
+      if (!total) await write(continuation(samples, channels, overlap, 'before'));
+      await write(samples);
+      total += samples.length / channels;
+      tail = concat(tail, samples).slice(-(overlap + 1) * channels);
+    }
+    if (!total) throw new UnreadableAudio('The file has no sound in it.');
+    await write(continuation(tail, channels, overlap, 'after'));
+    child.stdin.end();
+    await done;
+    return total;
+  } catch (error) {
+    // So nothing is still writing when the caller cleans up.
+    child.kill('SIGKILL');
+    await done.catch(() => {});
+    throw error;
+  }
 }
 
 /**
@@ -121,87 +143,137 @@ function concat(...parts: Float32Array[]) {
   return all;
 }
 
-/** Lowest, highest and average loudness of one channel, for every POINT samples. */
-function measure(samples: Float32Array, channels: number, channel: number) {
-  const length = samples.length / channels, size = Math.ceil(length / POINT);
-  const low = new Int8Array(size), high = new Int8Array(size), rms = new Int8Array(size);
-  const byte = (value: number) => Math.round(Math.max(-1, Math.min(1, value)) * 127);
-  for (let p = 0; p < size; p++) {
-    const from = p * POINT, to = Math.min(length, from + POINT);
-    let min = 0, max = 0, sum = 0;
-    for (let i = from; i < to; i++) {
-      const value = samples[i * channels + channel]!;
-      if (value < min) min = value; else if (value > max) max = value;
-      sum += value * value;
-    }
-    low[p] = byte(min); high[p] = byte(max); rms[p] = byte(Math.sqrt(sum / (to - from)));
+/** Lowest, highest and average loudness of every channel, for every POINT samples, in the order the manifest describes. */
+class Waveform {
+  readonly data: Buffer;
+  private points: number;
+  private channels: number;
+  private at = 0;
+
+  constructor(totalSamples: number, channels: number) {
+    this.points = Math.ceil(totalSamples / POINT);
+    this.channels = channels;
+    this.data = Buffer.alloc(this.points * channels * 3);
   }
-  return [low, high, rms].map(list => new Uint8Array(list.buffer));
+
+  /** Takes the next samples. Except for the last, they have to be a whole number of points. */
+  add(samples: Float32Array) {
+    const { channels, points } = this, length = samples.length / channels;
+    for (let from = 0; from < length && this.at < points; from += POINT, this.at++) {
+      const to = Math.min(length, from + POINT);
+      for (let c = 0; c < channels; c++) {
+        let min = 0, max = 0, sum = 0;
+        for (let i = from; i < to; i++) {
+          const value = samples[i * channels + c]!;
+          if (value < min) min = value; else if (value > max) max = value;
+          sum += value * value;
+        }
+        [min, max, Math.sqrt(sum / (to - from))].forEach((value, list) => {
+          this.data.writeInt8(Math.round(Math.max(-1, Math.min(1, value)) * 127), (c * 3 + list) * points + this.at);
+        });
+      }
+    }
+  }
 }
 
-/**
- * Cuts a song into chunks in `dir`, which has to exist. The manifest is written last, so if it's there, so is everything else.
- * With `waveform` it also measures the song, for apps that draw it.
- * `sampleRate` is 48000 by default. The player's `AudioContext` has to be made with the same one.
- * `chunkSeconds` is how long the chunks are, from 5 to 60, and 10 by default. It is rounded to a whole number of points of the waveform.
- * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
- * `signal` stops it, for example after a while with `AbortSignal.timeout(ms)`. It then rejects with the signal's reason, once ffmpeg is gone.
- */
-export async function makeChunks(
-  source: string, dir: string,
-  { waveform = false, sampleRate = 48000, chunkSeconds = 10, signal }: { waveform?: boolean; sampleRate?: typeof RATES[number]; chunkSeconds?: number; signal?: AbortSignal } = {},
-): Promise<{ manifest: Manifest; reportedSeconds: number | undefined }> {
-  if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
-  if (!(chunkSeconds >= SHORTEST && chunkSeconds <= LONGEST)) throw new Error(`Chunks have to be ${SHORTEST} to ${LONGEST} seconds long, not ${chunkSeconds}.`);
-  const found = await probe(source, signal);
-  const chunkSamples = Math.round(sampleRate * chunkSeconds / POINT) * POINT, overlapSamples = Math.round(sampleRate * OVERLAP);
-  const channels = Math.min(2, found.channels), chunks: Promise<Chunk>[] = [];
-  // Three lists per channel, in the order the manifest describes.
-  const points: Uint8Array[][] = Array.from({ length: channels * 3 }, () => []);
-  let totalSamples = 0;
-  const overlap = overlapSamples * channels, nothing: Float32Array = new Float32Array(0);
-  // A chunk is written once the one after it is known, because its file ends with the start of that one.
-  let before = nothing, current: Float32Array | null = null;
-  const encoding: Promise<Chunk>[] = [];
-  async function write(next: Float32Array) {
-    if (!current) return;
-    if (encoding.length >= ENCODERS) await encoding.shift();
-    if (!before.length) before = continuation(current, channels, overlapSamples, 'before');
-    let after = next.subarray(0, overlap);
-    // The song ends within the overlap.
-    if (after.length < overlap) after = concat(after, continuation(concat(before, current, next), channels, overlapSamples, 'after')).subarray(0, overlap);
-    const job = encode([before, current, after], channels, sampleRate, dir, `${chunks.length}.mp3`, signal);
-    job.catch(() => {}); // Reported where it is awaited, which may be a little later.
-    encoding.push(job);
-    chunks.push(job);
-    before = current.subarray(-overlap);
-  }
+/** Decodes a finished MP3 from start to end, as the player will. Says what is wrong with it, or nothing. */
+async function check(path: string, { channels }: Frames, rate: number, skip: number, totalSamples: number, waveform: Waveform | null, signal?: AbortSignal) {
+  const trim = `aresample=${rate},atrim=start_sample=${skip}:end_sample=${skip + totalSamples}`;
+  // It would leave out padding by itself, if it finds something that says how much.
+  const sound = decode(path, 'mp3', channels, rate, { before: ['-flags2', '+skip_manual'], after: ['-af', trim] }, signal);
+  let samples = 0;
   try {
-    for await (const samples of decode(source, found.format, channels, sampleRate, chunkSamples, signal)) {
-      if (waveform) for (let c = 0; c < channels; c++) measure(samples, channels, c).forEach((list, i) => points[c * 3 + i]!.push(list));
-      await write(samples);
-      current = samples;
-      totalSamples += samples.length / channels;
+    for (;;) {
+      const { done, value } = await sound.next();
+      if (done) return value || (Math.abs(samples - totalSamples) > POINT ? `It has ${samples} samples instead of ${totalSamples}.` : '');
+      samples += value.length / channels;
+      waveform?.add(value);
     }
-    await write(nothing);
-    await Promise.all(encoding);
-  } finally {
-    // So nothing is still writing to the folder if the caller cleans it up.
-    await Promise.allSettled(encoding);
+  } catch (error) {
+    if (error instanceof UnreadableAudio) return error.message || 'It can\'t be decoded.';
+    throw error;
   }
-  if (!totalSamples) throw new UnreadableAudio('The file has no sound in it.');
+}
 
-  const manifest: Manifest = {
-    version: 4, sampleRate, channels, totalSamples, chunkSamples, overlapSamples,
-    chunks: await Promise.all(chunks),
-  };
-  if (waveform) {
-    manifest.waveform = { samplesPerPoint: POINT, file: 'waveform.bin' };
-    await writeFile(join(dir, manifest.waveform.file), Buffer.concat(points.flat()));
+export type PrepareOptions = {
+  /** In kbit/s, 160 by default. Other formats are encoded at this bitrate, and so are MP3s with a higher one. Any other MP3 keeps its sound exactly as it is. */
+  bitrate?: number;
+  /**
+   * Serves MP3s exactly as they came, byte for byte, whatever their bitrate. That includes titles, pictures and anything else in them.
+   * Other formats are still encoded, and so are MP3s that are damaged or unusual.
+   */
+  preserveMp3?: boolean;
+  /** 48000 by default, or 44100. The player's `AudioContext` has to be made with the same one. */
+  sampleRate?: typeof RATES[number];
+  /** Also measures the song, for apps that draw it. */
+  waveform?: boolean;
+  /** Stops the work, for example after a while with `AbortSignal.timeout(ms)`. It then rejects with the signal's reason, once ffmpeg is gone. */
+  signal?: AbortSignal;
+};
+
+/**
+ * Makes `song.mp3` and `manifest.bin` in `dir`, which has to exist. The song is a new file without any tags or pictures, unless `preserveMp3` is set.
+ * `source` is only read. The manifest is written last, so if it's there, so is everything else. If it fails, it leaves nothing behind.
+ * `reencoded` is false if the source was an MP3 that could keep its sound.
+ * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
+ */
+export async function prepareSong(
+  source: string, dir: string, { bitrate = 160, preserveMp3 = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
+): Promise<{ manifest: Manifest; reencoded: boolean; reportedSeconds: number | undefined }> {
+  if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
+  if (!bitrate || !BITRATES.includes(bitrate)) throw new Error(`The bitrate has to be one of ${BITRATES.slice(1).join(', ')}, not ${bitrate}.`);
+  // Also keeps an original with one of these names from being replaced, and browsers keep files for good.
+  for (const name of ['song.mp3', 'waveform.bin', 'manifest.bin']) {
+    if (await access(join(dir, name)).then(() => true, () => false)) throw new Error(`${dir} already has a ${name}. Every song needs a folder of its own, and the original another name.`);
   }
-  // Renamed once it is whole, so a full disk or a crash can't leave half a manifest.
-  const path = join(dir, 'manifest.json');
-  await writeFile(`${path}.part`, JSON.stringify(manifest));
-  await rename(`${path}.part`, path);
-  return { manifest, reportedSeconds: found.seconds };
+  const { format, channels, seconds: reportedSeconds } = await probe(source, signal);
+
+  const work = await mkdtemp(join(dir, 'preparing-')), song = join(work, 'song.mp3');
+  try {
+    /** Writes the MP3 with nothing but its frames, and looks if it plays. */
+    const finish = async ({ data, frames }: NonNullable<ReturnType<typeof findFrames>>, extra: number, length?: number, original?: Buffer) => {
+      const ratio = sampleRate / frames.rate, inFile = frames.starts.length * FRAME;
+      const skip = Math.round((frames.before + DECODER_DELAY) * ratio) + extra;
+      // A decoder can't give more than what is in the frames.
+      const totalSamples = length ?? Math.floor(Math.min(inFile, inFile - frames.after + DECODER_DELAY) * ratio) - skip;
+      if (totalSamples <= 0) return { problem: 'There is only padding in it.' };
+      await writeFile(song, data);
+      const wave = waveform ? new Waveform(totalSamples, frames.channels) : null;
+      const problem = await check(song, frames, sampleRate, skip, totalSamples, wave, signal);
+      if (problem) return { problem };
+      const manifest: Manifest = {
+        version: 5, sampleRate, fileRate: frames.rate, channels: frames.channels, totalSamples, chunkSamples: CHUNK * sampleRate, file: 'song.mp3',
+        sha256: createHash('sha256').update(original ?? data).digest('hex'),
+        ...wave && { waveform: { samplesPerPoint: POINT, file: 'waveform.bin' } },
+        chunks: mapSong(data.length, frames, sampleRate, skip, totalSamples, original && data.byteOffset - original.byteOffset),
+      };
+      if (original) await writeFile(song, original);
+      return { manifest, wave };
+    };
+
+    let made: Awaited<ReturnType<typeof finish>> | undefined;
+    const original = format === 'mp3' ? await readFile(source, { signal }) : null, found = original && findFrames(original);
+    if (found) {
+      const { data, frames: { starts, rate } } = found, average = data.length * 8 / (starts.length * FRAME / rate) / 1000;
+      if (preserveMp3) made = await finish(found, 0, undefined, original);
+      else if (average <= bitrate * TOLERANCE) made = await finish(found, 0);
+    }
+    const reencoded = !made?.manifest;
+    if (reencoded) {
+      const length = await encode(source, format, Math.min(2, channels), sampleRate, bitrate, song, signal);
+      const encoded = findFrames(await readFile(song));
+      if (!encoded) throw new Error('ffmpeg made an MP3 that can\'t be read.');
+      made = await finish(encoded, Math.round(sampleRate * OVERLAP), length);
+    }
+    const { manifest, wave, problem } = made!;
+    if (!manifest) throw new Error(`ffmpeg made an MP3 that doesn't play. ${problem}`);
+
+    await writeFile(join(work, 'manifest.bin'), encodeManifest(manifest));
+    if (wave) await writeFile(join(work, 'waveform.bin'), wave.data);
+    // Moved once they are whole, so a full disk or a crash can't leave half a song with a manifest.
+    for (const name of ['song.mp3', ...wave ? ['waveform.bin'] : [], 'manifest.bin']) await rename(join(work, name), join(dir, name));
+    return { manifest, reencoded, reportedSeconds };
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }

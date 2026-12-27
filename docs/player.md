@@ -38,7 +38,7 @@ Times are in milliseconds, within the current song.
 Give `Player.open` one manifest address or a list. The first song is the current one:
 
 ```ts
-const player = await Player.open(context, ['/songs/123/manifest.json', '/songs/456/manifest.json']);
+const player = await Player.open(context, ['/songs/123/manifest.bin', '/songs/456/manifest.bin']);
 player.on('track', ({ from, to }) => {}); // another song is the current one
 
 player.next();
@@ -52,7 +52,7 @@ player.tracks;      // every song's manifest
 The playlist can be changed at any time:
 
 ```ts
-await player.add('/songs/789/manifest.json'); // at the end, one song or a list
+await player.add('/songs/789/manifest.bin'); // at the end, one song or a list
 player.move(2, 0);                            // from one place to another
 player.remove(1);
 await player.setPlaylist([/* manifests */]);  // replaces all of it, and stops
@@ -170,7 +170,7 @@ If a manifest can't be loaded there is no player yet, so `Player.open` rejects i
 const showError = error => {}; // tell the listener
 
 try {
-  const player = await Player.open(context, '/songs/123/manifest.json');
+  const player = await Player.open(context, '/songs/123/manifest.bin');
   player.on('error', showError);
 } catch (error) {
   showError(error);
@@ -217,7 +217,7 @@ The system decides which buttons and details it shows.
 
 ```ts
 await Player.open(context, songs, {
-  memoryMB: 64,  // about how much memory to use for audio, at least room for two chunks: 8 if they are 10 seconds
+  memoryMB: 64,  // about how much memory to use for audio, at least room for two parts of 5 seconds, about 5
   diskMB: 256,   // how much to keep on the device, 0 for nothing
   diskDays: 14,  // how long to keep what isn't played
 });
@@ -244,8 +244,8 @@ await Player.open(context, songs, {
 });
 ```
 
-- **Check the address before you add a secret.** The chunks are downloaded from next to the manifest. If your server redirects the manifest to another one, such as a CDN, or the manifest names files elsewhere, the player asks for the chunks there, with whatever your `fetch` adds. If your songs are on another server than the page, compare with that server's origin instead.
-- **Pass the `options` on**, because the player uses them to cancel downloads.
+- **Check the address before you add a secret.** The MP3 is downloaded from next to the manifest. If your server redirects the manifest to another one, such as a CDN, or the manifest names an MP3 elsewhere, the player asks for it there, with whatever your `fetch` adds. If your songs are on another server than the page, compare with that server's origin instead.
+- **Pass the `options` on**, with their headers, because the player uses them to cancel downloads and to ask for a part of an MP3.
 - **It is called again for every retry**, so it can use a new token each time. If it throws, that counts as a bad connection: the player waits and tries again.
 
 ## Visualisations and effects

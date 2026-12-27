@@ -78,3 +78,14 @@ test('waits longer after every try, up to about half a minute', () => {
   random.mock.restore();
   assert.notEqual(retryDelay(0), retryDelay(0));
 });
+
+test('asks for a part of a file, and takes nothing else for it', async () => {
+  let asked: string | undefined;
+  const part = (options?: RequestInit) => download(fetch, address, new AbortController().signal, options, { from: 10, bytes: 5 });
+  server.once('request', request => { asked = request.headers.range; });
+  answer = response => { response.writeHead(206).end('fives'); };
+  assert.equal(new TextDecoder().decode((await part({ cache: 'no-store' })).file), 'fives');
+  assert.equal(asked, 'bytes=10-14');
+  answer = response => { response.end('the whole song'); };
+  await assert.rejects(part(), /200.*Range header/);
+});

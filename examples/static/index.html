@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wgp: gapless playback in the browser</title>
-<meta name="description" content="Songs cut into short files and played as one unbroken sound. Try to hear where one file ends and the next begins.">
+<meta name="description" content="Songs downloaded and decoded in short pieces, and played as one unbroken sound. Try to hear where one piece ends and the next begins.">
 <style>
   :root {
     color-scheme: light dark;
@@ -53,7 +53,7 @@
 
 <header>
   <h1>This music is in <span id="files">many</span> pieces. Try to hear it.</h1>
-  <p>wgp cuts songs into files of 10 seconds and plays them as one unbroken sound, so a browser never has to decode a whole song. <a id="project" hidden>See the project on GitHub</a></p>
+  <p>wgp gets songs in pieces of 5 seconds and plays them as one unbroken sound, so a browser never has to decode a whole song. <a id="project" hidden>See the project on GitHub</a></p>
 </header>
 
 <main>
@@ -68,14 +68,14 @@
     <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16 5h3v14h-3zM4 5v14l11-7z"/></svg></button>
   </div>
   <div class="join">
-    <p>The thin lines in the waveform are where one file ends and the next begins. You can also drag across it, or hold the double arrows.</p>
+    <p>The thin lines in the waveform are where one piece ends and the next begins. You can also drag across it, or hold the double arrows.</p>
     <button id="join">Play from the next line</button>
   </div>
   <ol id="list"></ol>
 </main>
 
 <footer>
-  <p>Music: <span id="credits"></span> by Kevin MacLeod (<a href="https://incompetech.com">incompetech.com</a>). Licensed under <a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons: By Attribution 4.0</a>. Converted and cut into pieces for this page.</p>
+  <p>Music: <span id="credits"></span> by Kevin MacLeod (<a href="https://incompetech.com">incompetech.com</a>). Licensed under <a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons: By Attribution 4.0</a>. Converted for this page.</p>
   <p>The player keeps the songs in your browser for up to two weeks, so they don't have to be downloaded again. <button id="clear" style="padding:0;text-decoration:underline">Remove them</button></p>
 </footer>
 
@@ -106,7 +106,7 @@
 
   try {
     const context = new AudioContext({ sampleRate: RATE });
-    const player = await Player.open(context, songs.map(song => `${song.dir}/manifest.json`));
+    const player = await Player.open(context, songs.map(song => `${song.dir}/manifest.bin`));
     window.player = player; // to try things in the console
     $('files').textContent = player.tracks.reduce((sum, song) => sum + song.chunks.length, 0);
 

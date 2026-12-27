@@ -1,6 +1,6 @@
 # How wgp works inside
 
-wgp plays long songs in the browser without decoding them whole. A Node.js server cuts each song into short MP3 files and writes a manifest. The browser player downloads those files and plays them as one unbroken song.
+wgp plays long songs in the browser without decoding them whole. A Node.js server makes one MP3 of each song, and a manifest that maps times to places in it. The browser player downloads parts of the MP3 and plays them as one unbroken song. A chunk is such a part: 5 seconds of the song, and the bytes to get for it.
 
 For contributors and coding agents: the design, the rules to keep, and why. For the API, read [Using the player](player.md) and [Preparing and serving songs](server.md).
 
@@ -12,7 +12,7 @@ Needs Node.js 22.18 or newer, and ffmpeg with libmp3lame and ffprobe on the `PAT
 npm install                       # also builds dist/
 npm test                          # fake AudioContext, no sound
 npm run typecheck
-npm run test:browser              # real browsers, silent, about 35 seconds
+npm run test:browser              # real browsers, silent, about 100 seconds
 npm run example                   # after changing src/: updates examples/static/player/, commit the result
 npm run convert -- "/path/to/song.mp3"   # one song per folder
 ```
@@ -23,12 +23,14 @@ npm run convert -- "/path/to/song.mp3"   # one song per folder
 
 | Path | Runs in | Job |
 |---|---|---|
-| `src/transcode.ts` | Node.js | `makeChunks`: song in, chunks and manifest out |
-| `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file |
-| `src/manifest.ts` | both | The manifest type (version 4), all that the two sides share |
+| `src/transcode.ts` | Node.js | `prepareSong`: song in, MP3 and manifest out |
+| `src/mp3.ts` | Node.js | Finds the frames of an MP3, and maps times to them |
+| `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, or a part of it |
+| `src/manifest.ts` | both | The manifest (version 5): its type, and `encodeManifest` and `decodeManifest`. All that the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling, playlist |
 | `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
-| `src/net.ts` | browser | Downloads one file, notices stalls, sets the wait before a retry |
+| `src/net.ts` | browser | Downloads a file or a part of one, notices stalls, sets the wait before a retry |
+| `src/delay.ts` | browser | Finds out how many samples this browser leaves out of a part of an MP3 |
 | `src/disk.ts` | browser | Keeps files between visits, in IndexedDB |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
 | `src/clock.ts` | browser | A steady position from the jittery audio clock |
@@ -50,9 +52,11 @@ Breaking one of these causes bugs that are hard to notice.
 - Never ship ffmpeg to users, because of its licence. That includes `ffmpeg-static` and Docker images.
 
 **Sound**
-- Keep the 100 ms of overlap on both sides of every file, and skip it when playing.
+- Start the bytes of a chunk at least 12 frames early (`RUN_IN`), and skip those when playing. MP3 frames use data from the ones before.
+- Start them on a whole sample at the player's rate, or the chunk is a fraction of a sample away from the one before. From 44.1 to 48 kHz that is every 49 frames, or 1.28 seconds.
+- Don't work out a browser's delay from the length of what it decodes. That is the same everywhere, but WebKit starts 529 samples later. `decoderSkip` tries it with a click.
 - Place chunks by sample number on the `AudioContext` clock. Never wait for an `ended` event to start the next one.
-- The `AudioContext` must run at the manifest's sample rate, or every chunk is resampled separately and the joins can be heard.
+- The `AudioContext` must run at the manifest's sample rate, or chunks don't start on whole samples and the joins can be heard.
 - Plan every start and stop 20 ms ahead (`LEAD`), with an 8 ms fade (`FADE`). Starts and stops need the same lead, or old and new sound add up.
 - Don't read `gain.value` to see how far a fade is. Firefox leaves automation out of it. `Run` works it out from the times.
 - Schedule with `currentTime`. Use `Clock` only for the position.
@@ -65,6 +69,7 @@ Breaking one of these causes bugs that are hard to notice.
 **Preparing**
 - Don't trust ffmpeg's exit code alone. There is none when it is killed, and with a full disk it is 0 without `-xerror`.
 - Write the manifest last. If it exists, the song is complete.
+- Never change the original, and never serve it unless `preserveMp3` asks for that.
 - Only accept the containers in `FORMATS`, and pass the one ffprobe found to ffmpeg explicitly. Others, such as playlists, can open other files.
 
 **Tests**
@@ -75,15 +80,22 @@ Breaking one of these causes bugs that are hard to notice.
 
 ### Preparing
 
-`probe` asks ffprobe for the format, channels and length, whatever the file is called. `makeChunks` decodes to 48 kHz (or 44.1), mono or stereo, and encodes `0.mp3`, `1.mp3` and so on at 160 kbit/s, four at a time. Chunks are 10 seconds by default, rounded to a whole number of waveform points. The overlap is real sound from the neighbouring chunks. At the start and end of a song, `continuation` makes it up by turning the song around that point.
+`probe` asks ffprobe for the format, channels and length, whatever the file is called. Then `prepareSong` makes one MP3:
 
-If it fails, the caller removes the folder. `UnreadableAudio` means the file is the problem, and any other error means the server is.
+- **An MP3 up to the chosen bitrate** is copied frame by frame. `findFrames` reads the header of every frame, and gives up on whatever it isn't sure of: anything but MPEG-1 Layer III, a file that changes its rate or channels, and anything between two frames.
+- **Anything else** is decoded to 48 kHz (or 44.1), mono or stereo, and encoded by a second ffmpeg. It gets 0.1 seconds of made-up sound at both ends, where `continuation` turns the song around that point.
+
+With `preserveMp3` an MP3 is checked in the same way, but then the original bytes are served, and `mapSong` adds where the frames start in them. Otherwise the file ends up with only its frames. The one that describes the file goes too, after `findFrames` has read from it how much padding the encoder added. Then `check` decodes the result from start to end, and measures the waveform on the way. If a copied MP3 fails that, it is encoded instead.
+
+`mapSong` finds the bytes for every 5 seconds: at least 12 frames before and 6 after. `skip` is the distance from the first of those to the time on the map, and for the first chunk that is all the padding: what the encoder added, the 529 samples of the decoder, and the made-up sound.
+
+Everything is made in a folder of its own inside the song's folder, and moved when it is done. `UnreadableAudio` means the file is the problem, and any other error means the server is.
 
 ### Playing
 
 - **Scheduling:** `schedule` lines up every decoded chunk, on into the next songs. `follow` changes the current song once it is heard, up to 50 ms late.
 - **Position:** `Clock` follows `performance.now()` and averages its difference with the audio clock over half a second. It starts again if they differ by more than 50 ms.
-- **Safari** leaves the MP3 encoder's delay in, so chunks are 576 samples late. `bufferStart` sees that from the length and skips it.
+- **WebKit** leaves out the first 529 samples of every part, and other browsers don't. `decoderSkip` finds out once, and `bufferStart` takes it into account.
 - **Suspended:** this state comes before all others while the context isn't running. `later` keeps what to do afterwards. The context reports changes late, so calls check `context.state` first, through `contextChanged`.
 - **Hidden tabs:** browsers hold timers back there. `Beat` plays a silent sound of one second again and again, and its `ended` event does the timer's work. It can't help while the page is frozen or the context is suspended.
 
@@ -97,8 +109,8 @@ If it fails, the caller removes the folder. `UnreadableAudio` means the file is 
 
 `Loader` keeps three lists for the whole playlist, the most urgent first. They are made again when the playhead reaches another chunk or the playlist changes.
 
-1. **Decoded**, about 3.9 MB per stereo chunk: the current chunk, the next 20 seconds and one chunk behind.
-2. **Compressed**, about 0.2 MB each: those, then the first chunk of the next three songs, this one and the previous one, then the rest of this song.
+1. **Decoded**, about 2.1 MB per stereo chunk: the current chunk, the next 20 seconds and one chunk behind.
+2. **Compressed**, about 0.1 MB each: those, then the first chunk of the next three songs, this one and the previous one, then the rest of this song.
 3. **On disk:** all of those, then the rest of this song and all of the next.
 
 `memoryMB` limits the first two together, approximately. The current and next chunk are always kept.
@@ -118,7 +130,7 @@ While waiting, the state is `buffering` with one `console.warn` and no `error` e
 
 ### Disk
 
-Files are found by the hash in the manifest, whatever their address, and checked against it before storing where the browser allows that (https and localhost). The disk never holds up playing: without IndexedDB, or if it is slow, the player works without it. Chunks are fetched with `no-store`, so the browser doesn't keep a second copy.
+A part is found by `hash:sampleRate:time`, whatever its address: the hash of its MP3, the rate it was prepared for, because the same MP3 is divided differently for another one, and its time in seconds. Its size has to be right too, in case another version of wgp divided it differently. The hash is of the whole MP3, so it can't tell whether a single part arrived undamaged. One that can't be decoded is removed again. The disk never holds up playing: without IndexedDB, or if it is slow, the player works without it. Chunks are fetched with `no-store`, so the browser doesn't keep a second copy.
 
 If the browser runs out of room, new files aren't kept until old ones expire. Don't remove old files to make room: Chromium often doesn't give it back, so every try removes more.
 
@@ -143,9 +155,12 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 | Decision | Reason |
 |---|---|
 | MP3 | iOS 18.3.2 couldn't decode Ogg, and WebKit cut samples off Ogg Vorbis. MP3 has the exact length everywhere, apart from Safari's fixed delay. |
-| Separate files, not byte ranges | Simpler to serve and cache. |
+| One MP3 and byte ranges, not separate files | Much less to make and keep track of, and an MP3 can keep its sound. It needs a server with `Range`, which nearly all have. |
+| A new MP3 by default, not the upload | Uploads can hold private tags, or things that aren't sound. |
+| A packed manifest with a line of JSON | Much smaller than JSON, and still easy to recognise. |
+| One stream for encoding | Encoding in pieces would use more cores, but the pieces have to be joined between frames that depend on each other. |
 | Waveform optional, in its own file | It was 748 of 749 KB of the manifest, and the player doesn't use it. |
-| Size and hash for every chunk | For planning memory, and for finding chunks on disk. |
+| One hash for the song, not one for every chunk | Hashes were three quarters of the manifest. All it costs is that a part can't be checked before it is kept. |
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost. |
 | ffprobe, not an npm package | It normally comes with ffmpeg and agrees with it, and apps don't have to work out the format. |
 | Songs are only gapless if the originals are | Trimming or smoothing by guesswork could change the music. |
@@ -157,14 +172,18 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 
 ## Measured
 
-A stereo song of about 8 minutes, on a Mac: prepared in 6.5 s, into 50 chunks of 9.9 MB together and a manifest of 6 KB. The player holds about 16 MB decoded, where the whole song would take about 190 MB. A jump takes 15 to 56 ms once downloaded, and 428 to 455 ms if not, with 400 ms of delay added to each request.
+A stereo song of about 8 minutes, on a Mac: prepared in 0.7 s if it is an MP3 that keeps its sound, and in 17.5 s if it is encoded. That makes an MP3 of 9.6 MB and a manifest of 1.3 KB for 97 chunks. The player holds about 13 MB decoded, where the whole song would take about 190 MB.
+
+Chunks have some bytes in common, so listeners download 1.09 times the size of the MP3, or 1.17 times if its rate isn't that of the player.
 
 ## Known limits
 
 - A damaged upload can become a shorter song without an error. `reportedSeconds` can show it, but not for every format.
-- `makeChunks` has no time limit unless the app passes a `signal`.
+- A part that arrives with the right size but the wrong bytes, and still decodes, is played and kept.
+- `prepareSong` has no time limit unless the app passes a `signal`.
 - A server that needs more than 10 seconds to start answering counts as stalled, every time.
-- A file whose size differs from the manifest is tried forever.
+- A part whose size differs from the manifest is tried forever, and so is a server without `Range`.
+- An MP3 that keeps its sound and ends in the middle of a sound is off by up to 0.03 in its last 1000 samples, whatever decodes it. The browser test allows that where two of them join, but nowhere else.
 - Playback stops at a missing chunk. The app has to `seek` past it.
 - Removing the current song isn't gapless, and changing the next one in the last instant can click.
 - Long playlists open slowly: about 25 seconds for 1000 songs at 100 ms per request.
@@ -176,6 +195,8 @@ A stereo song of about 8 minutes, on a Mac: prepared in 6.5 s, into 50 chunks of
 
 ## Open work
 
+- Try it in Safari and on an iPhone, and with many MP3s from different encoders.
+- Encode faster, if that turns out to matter.
 - Try `MediaControls` on an iPhone and in a car, also after a long pause with the screen locked. Not confirmed there yet.
 - Try it on an iPhone with a phone call.
 - Open long playlists faster, without one request per manifest. Undecided.

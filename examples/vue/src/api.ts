@@ -1,7 +1,7 @@
 /** As the server in ../../server describes it. */
 export type Song = { id: string; title: string; added: number };
 
-export const manifestUrl = (song: Song) => `/api/songs/${song.id}/manifest.json`;
+export const manifestUrl = (song: Song) => `/api/songs/${song.id}/manifest.bin`;
 
 export const getSongs = () => call<Song[]>('/api/songs');
 

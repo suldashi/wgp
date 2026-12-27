@@ -11,12 +11,15 @@ import { pipeline } from 'node:stream/promises';
 import { after, before, describe, test } from 'node:test';
 import { chromium, firefox, webkit, type Browser } from 'playwright';
 import { openSongFile } from '../../src/serve.ts';
-import { makeChunks } from '../../src/transcode.ts';
+import { prepareSong } from '../../src/transcode.ts';
 import type { Checks } from './page.ts';
 
 const RATE = 48000, ROOT = join(import.meta.dirname, '../..');
 /** Just into its second chunk, and then a long one that goes on with the same tone. In samples. */
 const SONGS = [RATE * 5.5 + 77, RATE * 60];
+
+/** Songs that were encoded, and MP3s that could keep their sound, at the rate of the player and at another one. With what the names of their folders start with. */
+const KINDS = { encoded: 'encoded-', 'MP3 at 48000': 'mp3-48000-', 'MP3 at 44100': 'mp3-44100-' };
 
 let dir: string, address: string;
 
@@ -24,13 +27,13 @@ const server = createServer(async (request, response) => {
   const path = new URL(request.url!, 'http://x').pathname;
   try {
     if (path === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><button>Start</button><script type="module" src="/test/browser/page.ts"></script>');
-    if (path === '/moved') return response.writeHead(302, { location: `${address.replace('127.0.0.1', 'localhost')}/song/0/0.mp3` }).end();
+    if (path === '/moved') return response.writeHead(302, { location: `${address.replace('127.0.0.1', 'localhost')}/song/encoded-0/song.mp3` }).end();
     if (/^\/(src|test\/browser)\/\w+\.ts$/.test(path)) {
       return response.writeHead(200, { 'content-type': 'text/javascript' }).end(stripTypeScriptTypes(await readFile(join(ROOT, path), 'utf8')));
     }
-    const song = /^\/song\/(\d)\//.exec(path)?.[1], file = song && await openSongFile(join(dir, song), basename(path));
+    const song = /^\/song\/([\w-]+)\//.exec(path)?.[1], file = song && await openSongFile(join(dir, song), basename(path), request.headers.range);
     if (!file) return response.writeHead(404).end();
-    response.writeHead(200, file.headers);
+    response.writeHead(file.status, file.headers);
     await pipeline(file.stream, response).catch(() => {}); // The player often cancels a download.
   } catch {
     response.writeHead(500).end();
@@ -41,11 +44,15 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'wgp-browser-'));
   let from = 0;
   for (const [n, length] of SONGS.entries()) {
-    const song = join(dir, `${n}`), raw = `${song}.raw`, source = `${song}.wav`;
-    await mkdir(song);
-    await writeFile(raw, Float32Array.from({ length }, (_, i) => .36 * Math.sin(2 * Math.PI * 440 / RATE * (from + i))));
-    execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '1', '-i', raw, '-c:a', 'pcm_f32le', source]);
-    await makeChunks(source, song, { chunkSeconds: 5 });
+    for (const [prefix, rate, args] of [['encoded-', RATE, ['-c:a', 'pcm_f32le', '-f', 'wav']], ['mp3-48000-', 48000, ['-b:a', '128k', '-f', 'mp3']], ['mp3-44100-', 44100, ['-b:a', '128k', '-f', 'mp3']]] as const) {
+      const song = join(dir, `${prefix}${n}`), raw = join(dir, 'raw'), source = join(song, 'original');
+      await mkdir(song);
+      // Made at that rate, because converting it here would move it by a part of a sample.
+      const samples = Math.round(length * rate / RATE);
+      await writeFile(raw, Float32Array.from({ length: samples }, (_, i) => .36 * Math.sin(2 * Math.PI * 440 * (from / RATE + i / rate))));
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${rate}`, '-ac', '1', '-i', raw, ...args, source]);
+      assert.equal((await prepareSong(source, song)).reencoded, prefix === 'encoded-');
+    }
     from += length;
   }
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -71,12 +78,12 @@ describe('in real browsers', { concurrency: true }, () => {
     after(() => browser?.close());
 
     /** Runs one of the checks in a fresh page. */
-    async function run<K extends Exclude<keyof Checks, 'open'>>(check: K) {
+    async function run<K extends Exclude<keyof Checks, 'open'>>(check: K, songs = KINDS.encoded) {
       const page = await browser.newPage(), errors: Error[] = [];
       page.on('pageerror', error => errors.push(error));
       try {
         await page.goto(address);
-        await page.evaluate(() => (globalThis as unknown as { checks: Checks }).checks.open(['/song/0/manifest.json', '/song/1/manifest.json']));
+        await page.evaluate(songs => (globalThis as unknown as { checks: Checks }).checks.open([0, 1].map(n => `/song/${songs}${n}/manifest.bin`)), songs);
         await page.click('button'); // Browsers only allow sound after a click.
         const result = await page.evaluate(check => (globalThis as unknown as { checks: Record<string, () => unknown> }).checks[check]!(), check as string);
         assert.deepEqual(errors, []);
@@ -93,32 +100,36 @@ describe('in real browsers', { concurrency: true }, () => {
       assert.ok(bend < .004, `it clicked: ${bend}, at ${where}`);
     }
 
-    test('chunks and songs follow each other on the exact sample, and the position is steady', async t => {
-      const { off, unsteady } = await run('joins');
-      t.diagnostic(`${name}: off by ${off.toFixed(4)}, position within ${unsteady.toFixed(1)} ms`);
-      // One sample too early or late would be 0.02.
-      assert.ok(off < .01, `the sound differs by ${off}`);
-      assert.ok(unsteady < 15, `the position jumped by ${unsteady} ms`);
-    });
+    for (const [kind, songs] of Object.entries(KINDS)) describe(kind, { concurrency: false }, () => {
+      test('chunks and songs follow each other on the exact sample, and the position is steady', async t => {
+        const { off, offAtEdge, unsteady } = await run('joins', songs);
+        t.diagnostic(`${name}: off by ${off.toFixed(4)}, and ${offAtEdge.toFixed(4)} where the songs join, position within ${unsteady.toFixed(1)} ms`);
+        // One sample too early or late would be 0.02.
+        assert.ok(off < .01, `the sound differs by ${off}`);
+        // An MP3 of a sound that is cut off isn't accurate there, whatever plays it. When it is encoded here, it gets more sound around that.
+        assert.ok(offAtEdge < (songs === KINDS.encoded ? .01 : .06), `the sound differs by ${offAtEdge} where the songs join`);
+        assert.ok(unsteady < 15, `the position jumped by ${unsteady} ms`);
+      });
 
-    for (const check of ['pausing', 'seeking', 'scrubbing', 'winding'] as const) test(`${check} doesn't click`, async t => {
-      const result = await run(check);
-      t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}`);
-      clean(result);
-      assert.equal(result.state, 'playing');
+      for (const check of ['pausing', 'seeking', 'scrubbing', 'winding'] as const) test(`${check} doesn't click`, async t => {
+        const result = await run(check, songs);
+        t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}`);
+        clean(result);
+        assert.equal(result.state, 'playing');
+      });
+
+      test('jumping around while decoding is slow doesn\'t click, and plays on', async t => {
+        const result = await run('slowDecoding', songs);
+        t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}, buffered ${result.buffered} times`);
+        assert.ok(result.buffered > 3, 'it never had to wait');
+        clean(result);
+      });
     });
 
     test('says so when CORS is the problem, and only then', async () => {
       const { origin, elsewhere, redirected, gone } = await run('blocked');
       for (const message of [elsewhere, redirected]) assert.ok(message.includes('CORS') && message.includes(`Access-Control-Allow-Origin: ${origin}`), message);
       assert.doesNotMatch(gone, /CORS|nothing/);
-    });
-
-    test('jumping around while decoding is slow doesn\'t click, and plays on', async t => {
-      const result = await run('slowDecoding');
-      t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}, buffered ${result.buffered} times`);
-      assert.ok(result.buffered > 3, 'it never had to wait');
-      clean(result);
     });
   });
 });

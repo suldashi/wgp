@@ -89,12 +89,14 @@ const checks = {
       ahead.push(player.position - performance.now());
     }
     const sound = await recorded(), start = sound.findIndex(sample => sample > .5) + Math.round((run!.startedAt - marked) * RATE);
-    let off = 0;
+    const edge = player.tracks[0]!.totalSamples - run!.at;
+    let off = 0, offAtEdge = 0;
     // After it has faded in.
     for (let i = RATE * .02; i < RATE * 2; i++) {
-      off = Math.max(off, Math.abs(sound[start + i]! / LOUDNESS - PEAK * Math.sin(TONE * (run!.at + i))));
+      const here = Math.abs(sound[start + i]! / LOUDNESS - PEAK * Math.sin(TONE * (run!.at + i)));
+      if (Math.abs(i - edge) < 1200) offAtEdge = Math.max(offAtEdge, here); else off = Math.max(off, here);
     }
-    return { off, unsteady: Math.max(...ahead) - Math.min(...ahead) };
+    return { off, offAtEdge, unsteady: Math.max(...ahead) - Math.min(...ahead) };
   },
 
   async pausing() {
@@ -145,7 +147,7 @@ const checks = {
   async blocked() {
     const elsewhere = location.origin.replace('127.0.0.1', 'localhost');
     const said = (url: string) => download(fetch, url, new AbortController().signal).then(() => 'nothing', (error: Error) => error.message);
-    return { origin: location.origin, elsewhere: await said(`${elsewhere}/song/0/0.mp3`), redirected: await said('/moved'), gone: await said('http://localhost:1/0.mp3') };
+    return { origin: location.origin, elsewhere: await said(`${elsewhere}/song/encoded-0/song.mp3`), redirected: await said('/moved'), gone: await said('http://localhost:1/0.mp3') };
   },
 
   /** Jumps to parts that aren't decoded yet, on a device that is slow at it. */

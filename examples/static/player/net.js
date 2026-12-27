@@ -43,10 +43,10 @@ export function retryDelay(retries) {
     return Math.min(LAST_RETRY, FIRST_RETRY * 2 ** retries) * (.8 + .4 * Math.random());
 }
 /**
- * Downloads a whole file, or rejects: when it is refused, when no data arrives for too long, or when `signal` says so.
+ * Downloads a whole file, or a part of it, or rejects: when it is refused, when no data arrives for too long, or when `signal` says so.
  * `fetch` is passed in, not called on an object, because the browser's own refuses that.
  */
-export async function download(fetch, url, signal, options = {}) {
+export async function download(fetch, url, signal, options = {}, part) {
     const request = new AbortController();
     let relax = () => { }, over = false, stop;
     // Doesn't count on `fetch` to listen to the signal, because the app's own may not.
@@ -57,10 +57,16 @@ export async function download(fetch, url, signal, options = {}) {
         if (!over)
             relax = after(within, () => stop(new Error(`No data for ${within / 1000} seconds from ${url}`)));
     };
+    const headers = part && { headers: { range: `bytes=${part.from}-${part.from + part.bytes - 1}` } };
     const read = async () => {
-        const response = await fetch(url, { ...options, signal: request.signal }).catch(async (error) => { throw request.signal.aborted ? error : await explain(error, url); });
+        const response = await fetch(url, { ...options, ...headers, signal: request.signal }).catch(async (error) => { throw request.signal.aborted ? error : await explain(error, url); });
         if (!response.ok)
             throw new Refused(response, url);
+        // Not worth reading: it is the whole song, or something else, such as the login page of a Wi-Fi network.
+        if (part && response.status !== 206) {
+            throw new Error(`${url} was answered with ${response.status} and not with the part that was asked for (206). `
+                + 'The server has to support the Range header, and a fetch of your own has to pass it on.');
+        }
         if (!response.body) {
             expect(WHOLE);
             return { file: await response.arrayBuffer(), url: response.url };
