@@ -35,11 +35,11 @@ for (const RATE of [48000, 44100] as const) test(`an encoded song has every samp
     assert.ok(Math.abs(reportedSeconds! - total / RATE) < .001);
     assert.deepEqual(manifest.chunks.map(chunk => chunk.time), [0, 5, 10, 15, 20]);
 
-    // Once made as loud: the encoder turns everything down by the same 5%. One sample off gives 0.03, and an edge that is cut off about as much.
+    // Once made as loud: at 192 kbit/s the encoder turns everything down by 3%. One sample off gives 0.03, and an edge that is cut off about as much.
     const sound = heard(dir, manifest);
     assert.equal(sound.length, total * 2);
     let off = 0;
-    for (let i = 0; i < total * 2; i++) off = Math.max(off, Math.abs(sound[i]! / .95 - song[i]!));
+    for (let i = 0; i < total * 2; i++) off = Math.max(off, Math.abs(sound[i]! / .97 - song[i]!));
     assert.ok(off < .01, `it differs by ${off}`);
 
     const points = Math.ceil(total / waveform.samplesPerPoint);

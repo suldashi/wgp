@@ -13,8 +13,8 @@ import { prepareSong, UnreadableAudio } from '@suldashi/wgp/transcode';
 type Song = { id: string; title: string; added: number };
 
 const PORT = 3100, MAX_BYTES = 500e6;
-/** In kbit/s. MP3s with a higher one are encoded again. Set it with `BITRATE=192 node examples/server/server.ts`. */
-const BITRATE = Number(process.env.BITRATE ?? 160);
+/** In kbit/s. MP3s with a higher one are encoded again. Set it with `BITRATE=128 node examples/server/server.ts`. */
+const BITRATE = Number(process.env.BITRATE ?? 192);
 /** Serves MP3s exactly as they were uploaded, with their tags. Turn it on with `PRESERVE_MP3=1`. */
 const PRESERVE_MP3 = process.env.PRESERVE_MP3 === '1';
 /** Every song has a folder here, with the upload as it came, the song.mp3 and manifest.bin made from it, and song.json. Only those two are served. */

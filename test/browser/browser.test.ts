@@ -51,7 +51,7 @@ before(async () => {
       const samples = Math.round(length * rate / RATE);
       await writeFile(raw, Float32Array.from({ length: samples }, (_, i) => .36 * Math.sin(2 * Math.PI * 440 * (from / RATE + i / rate))));
       execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${rate}`, '-ac', '1', '-i', raw, ...args, source]);
-      assert.equal((await prepareSong(source, song)).reencoded, prefix === 'encoded-');
+      assert.equal((await prepareSong(source, song, { bitrate: 160 })).reencoded, prefix === 'encoded-');
     }
     from += length;
   }

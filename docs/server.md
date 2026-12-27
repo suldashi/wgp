@@ -25,7 +25,7 @@ const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, 
 
 | Option | Default | |
 |---|---|---|
-| `bitrate` | `160` | In kbit/s, one that MP3 has, from 32 to 320. See [Bitrate](#bitrate). |
+| `bitrate` | `192` | In kbit/s, one that MP3 has, from 32 to 320. See [Bitrate](#bitrate). |
 | `preserveMp3` | `false` | Serves MP3s exactly as they came. See [Keeping MP3s as they are](#keeping-mp3s-as-they-are). |
 | `sampleRate` | `48000` | Or `44100`. See [Sample rate](#sample-rate). |
 | `waveform` | `false` | Also writes `waveform.bin`, for apps that draw the song. [`src/manifest.ts`](../src/manifest.ts) describes what is in it. |
@@ -92,13 +92,14 @@ const manifest = decodeManifest(await readFile('songs/123/manifest.bin')); // or
 await writeFile('songs/123/manifest.bin', encodeManifest({ ...manifest, file: 'https://cdn.example/123.mp3' }));
 ```
 
-It starts with one line of JSON, so you can see what it is in any text editor:
+It starts with text, so you can see what it is in any editor: a line with the size of the JSON in bytes, then the JSON and a newline.
 
-```json
+```
+213
 {"version":5,"sampleRate":48000,"fileRate":48000,"channels":2,"totalSamples":3233664,"chunkSamples":240000,"file":"song.mp3","sha256":"7ee4…","chunks":14}
 ```
 
-The rest is a table with the chunks. Decoded, one looks like this:
+The size says exactly where the JSON ends, so it can have newlines in it. The rest is a packed table with the chunks. Decoded, one looks like this:
 
 ```js
 { time: 5, from: 96480, bytes: 108960, skip: 14353, samples: 261504 }

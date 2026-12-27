@@ -196,7 +196,7 @@ async function check(path: string, { channels }: Frames, rate: number, skip: num
 }
 
 export type PrepareOptions = {
-  /** In kbit/s, 160 by default. Other formats are encoded at this bitrate, and so are MP3s with a higher one. Any other MP3 keeps its sound exactly as it is. */
+  /** In kbit/s, 192 by default. Other formats are encoded at this bitrate, and so are MP3s with a higher one. Any other MP3 keeps its sound exactly as it is. */
   bitrate?: number;
   /**
    * Serves MP3s exactly as they came, byte for byte, whatever their bitrate. That includes titles, pictures and anything else in them.
@@ -218,7 +218,7 @@ export type PrepareOptions = {
  * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
  */
 export async function prepareSong(
-  source: string, dir: string, { bitrate = 160, preserveMp3 = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
+  source: string, dir: string, { bitrate = 192, preserveMp3 = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
 ): Promise<{ manifest: Manifest; reencoded: boolean; reportedSeconds: number | undefined }> {
   if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
   if (!bitrate || !BITRATES.includes(bitrate)) throw new Error(`The bitrate has to be one of ${BITRATES.slice(1).join(', ')}, not ${bitrate}.`);

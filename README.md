@@ -111,7 +111,7 @@ Then open the address it prints.
 
 ### Your own song
 
-To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.bin` next to the song, so give every song its own folder. `--bitrate=192` changes the bitrate, and `--preserve-mp3` keeps an MP3 exactly as it is.
+To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.bin` next to the song, so give every song its own folder. `--bitrate=128` changes the bitrate, and `--preserve-mp3` keeps an MP3 exactly as it is.
 
 ## Your own server
 

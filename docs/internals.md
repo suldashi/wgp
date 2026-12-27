@@ -157,7 +157,7 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 | MP3 | iOS 18.3.2 couldn't decode Ogg, and WebKit cut samples off Ogg Vorbis. MP3 has the exact length everywhere, apart from Safari's fixed delay. |
 | One MP3 and byte ranges, not separate files | Much less to make and keep track of, and an MP3 can keep its sound. It needs a server with `Range`, which nearly all have. |
 | A new MP3 by default, not the upload | Uploads can hold private tags, or things that aren't sound. |
-| A packed manifest with a line of JSON | Much smaller than JSON, and still easy to recognise. |
+| A packed manifest that starts with JSON | Much smaller than JSON, and still easy to recognise. |
 | One stream for encoding | Encoding in pieces would use more cores, but the pieces have to be joined between frames that depend on each other. |
 | Waveform optional, in its own file | It was 748 of 749 KB of the manifest, and the player doesn't use it. |
 | One hash for the song, not one for every chunk | Hashes were three quarters of the manifest. All it costs is that a part can't be checked before it is kept. |
@@ -172,7 +172,7 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 
 ## Measured
 
-A stereo song of about 8 minutes, on a Mac: prepared in 0.7 s if it is an MP3 that keeps its sound, and in 17.5 s if it is encoded. That makes an MP3 of 9.6 MB and a manifest of 1.3 KB for 97 chunks. The player holds about 13 MB decoded, where the whole song would take about 190 MB.
+A stereo song of about 8 minutes, on a Mac: prepared in 0.7 s if it is an MP3 that keeps its sound, and in 19 s if it is encoded. At 192 kbit/s that makes an MP3 of 11.5 MB and a manifest of 1.3 KB for 97 chunks. The player holds about 13 MB decoded, where the whole song would take about 190 MB.
 
 Chunks have some bytes in common, so listeners download 1.09 times the size of the MP3, or 1.17 times if its rate isn't that of the player.
 

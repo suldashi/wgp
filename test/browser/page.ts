@@ -3,7 +3,7 @@ import { download } from '../../src/net.ts';
 import { Player } from '../../src/player.ts';
 
 const BLOCK = 16384, RATE = 48000, TONE = 2 * Math.PI * 440 / RATE, PEAK = .36;
-/** The encoder makes everything about this much quieter. */
+/** The encoder turns everything down to this, at 160 kbit/s and less. */
 const LOUDNESS = .95;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
