@@ -24,6 +24,7 @@ const server = createServer(async (request, response) => {
   const path = new URL(request.url!, 'http://x').pathname;
   try {
     if (path === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><button>Start</button><script type="module" src="/test/browser/page.ts"></script>');
+    if (path === '/moved') return response.writeHead(302, { location: `${address.replace('127.0.0.1', 'localhost')}/song/0/0.mp3` }).end();
     if (/^\/(src|test\/browser)\/\w+\.ts$/.test(path)) {
       return response.writeHead(200, { 'content-type': 'text/javascript' }).end(stripTypeScriptTypes(await readFile(join(ROOT, path), 'utf8')));
     }
@@ -105,6 +106,12 @@ describe('in real browsers', { concurrency: true }, () => {
       t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}`);
       clean(result);
       assert.equal(result.state, 'playing');
+    });
+
+    test('says so when CORS is the problem, and only then', async () => {
+      const { origin, elsewhere, redirected, gone } = await run('blocked');
+      for (const message of [elsewhere, redirected]) assert.ok(message.includes('CORS') && message.includes(`Access-Control-Allow-Origin: ${origin}`), message);
+      assert.doesNotMatch(gone, /CORS|nothing/);
     });
 
     test('jumping around while decoding is slow doesn\'t click, and plays on', async t => {

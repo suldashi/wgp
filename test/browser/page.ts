@@ -1,4 +1,5 @@
 // Runs in the browser. `browser.test.ts` calls these and judges what they return.
+import { download } from '../../src/net.ts';
 import { Player } from '../../src/player.ts';
 
 const BLOCK = 16384, RATE = 48000, TONE = 2 * Math.PI * 440 / RATE, PEAK = .36;
@@ -138,6 +139,13 @@ const checks = {
     }
     player.wind(0);
     return judge();
+  },
+
+  /** What the errors say for a file on another origin, one that is redirected there, and a server that isn't there. */
+  async blocked() {
+    const elsewhere = location.origin.replace('127.0.0.1', 'localhost');
+    const said = (url: string) => download(fetch, url, new AbortController().signal).then(() => 'nothing', (error: Error) => error.message);
+    return { origin: location.origin, elsewhere: await said(`${elsewhere}/song/0/0.mp3`), redirected: await said('/moved'), gone: await said('http://localhost:1/0.mp3') };
   },
 
   /** Jumps to parts that aren't decoded yet, on a device that is slow at it. */

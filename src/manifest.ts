@@ -25,7 +25,7 @@ export type Manifest = {
 };
 
 export type Chunk = {
-  /** File name, next to the manifest. */
+  /** Where the file is, relative to the manifest. `makeChunks` puts it next to it, so this is only a name, but any relative or absolute address works. */
   file: string;
   /** The size of the file. */
   bytes: number;

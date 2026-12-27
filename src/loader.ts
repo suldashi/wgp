@@ -25,7 +25,8 @@ async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
   for (let tries = 1; ; tries++) {
     try {
       const response = await download(fetch, url, signal);
-      return { manifest: JSON.parse(new TextDecoder().decode(response.file)) as Manifest, url: response.url || url };
+      // A response that an app made itself has no address. Then it's the one we asked for, relative to the page.
+      return { manifest: JSON.parse(new TextDecoder().decode(response.file)) as Manifest, url: new URL(response.url || url, globalThis.document?.baseURI) };
     } catch (error) {
       const status = error instanceof Refused ? error.status : 0, hold = error instanceof Refused ? error.hold : 0, wait = retryDelay(tries - 1);
       // The app is waiting, so it hears at once if asking again won't help, or not soon.
@@ -39,7 +40,7 @@ async function loadManifest(url: string, fetch: Fetch, signal: AbortSignal) {
 async function loadSong(address: string, fetch: Fetch, signal: AbortSignal): Promise<Song> {
   const { manifest, url } = await loadManifest(address, fetch, signal);
   if (manifest.version !== 4) throw new Error(`This player can't read version ${manifest.version} of the manifest.`);
-  // The chunks are next to the manifest. A response that an app made itself has no address.
+  // Names in the manifest are relative to where it came from, also after a redirect.
   return { manifest, pieces: manifest.chunks.map(chunk => ({ ...chunk, url: new URL(chunk.file, url) })) };
 }
 

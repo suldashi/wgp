@@ -2,6 +2,8 @@ import { after } from './beat.ts';
 
 /** A download that gets no data for this long is given up. One that is only slow is left alone. In milliseconds, like the others. */
 const STALLED = 10_000;
+/** How long to look for the reason of a failure. */
+const LOOKING = 2000;
 /** For a response that can't be followed as it arrives, which only apps make: all of it has to be there within this. */
 const WHOLE = 60_000;
 /** Each retry waits twice as long as the one before, up to the longest. */
@@ -28,6 +30,20 @@ export class Refused extends Error {
   get missing() { return this.status === 404 || this.status === 410; }
 }
 
+/**
+ * Browsers don't tell a page that another origin's server didn't allow it to read the file (CORS): it looks like a lost connection.
+ * So this asks again in a way that is always allowed, but only tells whether another origin answered.
+ */
+async function explain(error: unknown, url: string | URL) {
+  if (!(error instanceof TypeError)) return error;
+  const answer = await globalThis.fetch(url, { method: 'HEAD', mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(LOOKING) }).catch(() => null);
+  if (answer?.type !== 'opaque') return error;
+  // Not certain: the connection may have been gone for just a moment, or the app's own fetch has a mistake in it.
+  return new Error(`Can't read ${url}, although its server answers. Most likely the browser blocks it because of CORS: a server on another origin has to send `
+    + `the header "Access-Control-Allow-Origin: ${globalThis.location?.origin}", also with errors. `
+    + `If your own fetch adds headers or cookies, it has to allow those too. The browser only said: ${error.message}`, { cause: error });
+}
+
 /** How long to wait before the next try, after this many in a row. Varies a little, so that not everyone comes back at the same moment. */
 export function retryDelay(retries: number) {
   return Math.min(LAST_RETRY, FIRST_RETRY * 2 ** retries) * (.8 + .4 * Math.random());
@@ -49,7 +65,7 @@ export async function download(fetch: Fetch, url: string | URL, signal: AbortSig
   };
 
   const read = async () => {
-    const response = await fetch(url, { ...options, signal: request.signal });
+    const response = await fetch(url, { ...options, signal: request.signal }).catch(async error => { throw request.signal.aborted ? error : await explain(error, url); });
     if (!response.ok) throw new Refused(response, url);
     if (!response.body) {
       expect(WHOLE);

@@ -1405,3 +1405,28 @@ test('tries again right away when the tab is shown', async () => {
     player.close();
   } finally { Reflect.deleteProperty(globalThis, 'document'); }
 });
+
+test('finds the chunks next to the manifest, or wherever it says they are', async () => {
+  const manifest = JSON.parse(new TextDecoder().decode(await (await globalThis.fetch('manifest.json')).arrayBuffer()));
+  const page = globalThis.document;
+  Object.assign(globalThis, { document: Object.assign(new EventTarget(), { baseURI: 'https://app.example/repo/page/' }) });
+  try {
+    for (const [address, file, expected] of [
+      ['../songs/1/manifest.json', '0.mp3', 'https://app.example/repo/songs/1/0.mp3'],
+      ['/songs/1/manifest.json?token=x', '0.mp3', 'https://app.example/songs/1/0.mp3'],
+      ['songs/1.json', '../audio/0.mp3', 'https://app.example/repo/page/audio/0.mp3'],
+      ['songs/1.json', 'https://cdn.example/0.mp3', 'https://cdn.example/0.mp3'],
+      ['https://cdn.example/1/manifest.json', '0.mp3', 'https://cdn.example/1/0.mp3'],
+    ] as const) {
+      const asked: string[] = [];
+      // Responses made by the app, which have no address.
+      const own = async (url: unknown) => { asked.push(String(url)); return new Response(JSON.stringify({ ...manifest, chunks: manifest.chunks.map((chunk: object) => ({ ...chunk, file })) })); };
+      const player = await Player.open(new FakeContext({ sampleRate: RATE }) as unknown as AudioContext, address, { diskMB: 0, fetch: own as typeof fetch });
+      await pass(100);
+      player.close();
+      assert.deepEqual(asked.slice(0, 2), [address, expected]);
+    }
+  } finally {
+    Object.assign(globalThis, { document: page });
+  }
+});
