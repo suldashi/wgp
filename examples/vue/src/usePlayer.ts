@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowRef } from 'vue';
-import type { Player, State } from 'wgp';
+import type { Player, State } from '@suldashi/wgp';
 
 /** What a page shows of the player, as values Vue can watch. To control it, call the player itself. */
 export function usePlayer(player: Player) {

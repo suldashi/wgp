@@ -11,7 +11,7 @@ The server side of wgp. It runs in Node.js and needs [ffmpeg](https://ffmpeg.org
 ## Preparing a song
 
 ```ts
-import { makeChunks } from 'wgp/transcode';
+import { makeChunks } from '@suldashi/wgp/transcode';
 
 const { manifest, reportedSeconds } = await makeChunks(source, dir, options);
 ```
@@ -81,7 +81,7 @@ If `makeChunks` rejects, remove the folder. There is never a manifest for a song
 ## Serving the files
 
 ```ts
-import { openSongFile } from 'wgp/serve';
+import { openSongFile } from '@suldashi/wgp/serve';
 
 const found = await openSongFile(dir, file); // null if there is no such file
 ```
@@ -99,8 +99,8 @@ Together, with nothing but Node.js:
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { openSongFile } from 'wgp/serve';
-import { makeChunks } from 'wgp/transcode';
+import { openSongFile } from '@suldashi/wgp/serve';
+import { makeChunks } from '@suldashi/wgp/transcode';
 
 await mkdir('songs/123', { recursive: true });
 await makeChunks('song.flac', 'songs/123');

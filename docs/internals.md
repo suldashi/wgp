@@ -35,7 +35,7 @@ npm run convert -- "/path/to/song.mp3"   # one song per folder
 | `src/beat.ts` | browser | Keeps timers going in a hidden tab |
 | `scripts/convert.ts` | Node.js | Prepares one song from the command line |
 | `examples/static/` | browser | Page with four songs and a compiled copy of the player, published on GitHub Pages |
-| `examples/server/` | Node.js | Takes uploads, prepares and serves them. No packages of its own: it finds `wgp` in this one, so it needs `dist/` |
+| `examples/server/` | Node.js | Takes uploads, prepares and serves them. No packages of its own: it finds `@suldashi/wgp` in this one, so it needs `dist/` |
 | `examples/vue/` | browser | Vue app for that server. Own `package.json` and `typecheck`, uses `dist/` through a link |
 
 The host app handles accounts, uploads, storage and who may hear a song.

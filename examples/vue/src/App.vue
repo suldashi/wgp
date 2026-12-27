@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { Player } from 'wgp';
+import type { Player } from '@suldashi/wgp';
 import { manifestUrl, uploadSong, type Song } from './api.ts';
 import NowPlaying from './components/NowPlaying.vue';
 import PlayerControls from './components/PlayerControls.vue';

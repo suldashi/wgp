@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "vue": "^3.5.48",
-    "wgp": "file:../.."
+    "@suldashi/wgp": "file:../.."
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

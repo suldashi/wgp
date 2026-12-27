@@ -33,25 +33,25 @@ For projects that need a performant gapless player and need a higher degree of c
 **1. Install it** in your own project:
 
 ```sh
-npm install github:suldashi/wgp
+npm install @suldashi/wgp
 ```
 
-The package has both sides: `wgp` is the player for your frontend, and `wgp/transcode` and `wgp/serve` are for your server.
+The package has both sides: `@suldashi/wgp` is the player for your frontend, and `@suldashi/wgp/transcode` and `@suldashi/wgp/serve` are for your server.
 
 **2. Prepare a song** on the server, in an existing folder of its own:
 
 ```ts
-import { makeChunks } from 'wgp/transcode';
+import { makeChunks } from '@suldashi/wgp/transcode';
 
 await makeChunks('song.flac', 'songs/123');
 ```
 
-**3. Serve the folder** your own way. The player only needs to download `manifest.json` and the chunks next to it, so any web server, storage bucket or CDN will do. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `wgp/serve` helps.
+**3. Serve the folder** your own way. The player only needs to download `manifest.json` and the chunks next to it, so any web server, storage bucket or CDN will do. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
 
 **4. Play it** in the browser:
 
 ```ts
-import { Player } from 'wgp';
+import { Player } from '@suldashi/wgp';
 
 const context = new AudioContext({ sampleRate: 48000 }); // the rate songs are prepared with
 const player = await Player.open(context, '/songs/123/manifest.json');

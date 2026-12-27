@@ -1,5 +1,5 @@
 import { createApp } from 'vue';
-import { Player } from 'wgp';
+import { Player } from '@suldashi/wgp';
 import { getSongs, manifestUrl } from './api.ts';
 import App from './App.vue';
 import './style.css';
