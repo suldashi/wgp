@@ -1,3 +1,5 @@
+/** In milliseconds. Long enough for the last bit of sound to fade out. */
+const SUSPEND_AFTER = 300;
 /** A WAV file of 10 seconds without sound. Browsers show no controls for a very short one. */
 function silentFile() {
     const rate = 8000, size = rate * 10, file = new DataView(new ArrayBuffer(44 + size));
@@ -18,9 +20,14 @@ function silentFile() {
     new Uint8Array(file.buffer, 44).fill(128); // the middle, so no sound
     return new Blob([file], { type: 'audio/wav' });
 }
+/** Only in Safari, and on an iPhone in every browser. */
+const audioSession = () => navigator.audioSession;
 /**
  * Shows the song on the lock screen, in a car and on media keys, and lets their buttons control the player. Make one for a page.
  * Browsers only pass those buttons on while an audio element plays, so this plays a silent one next to the player.
+ *
+ * An iPhone gives the buttons to the element or to the `AudioContext`: to whichever is playing, and of two to the one that started last.
+ * The context has no use for them. So the element always starts after it, and when the player pauses, the context is suspended first.
  */
 export class MediaControls {
     player;
@@ -28,7 +35,11 @@ export class MediaControls {
     silence;
     actions = [];
     stops = [];
+    timer;
     closed = false;
+    /** The element started before the context ran, so it has to start again. */
+    early = false;
+    suspending = false;
     constructor(player, options = {}) {
         this.player = player;
         this.options = options;
@@ -56,13 +67,16 @@ export class MediaControls {
         if (this.closed)
             return;
         // Otherwise an iPhone on silent mutes the player, and may stop it when the screen is locked.
-        const { audioSession } = navigator;
-        if (audioSession)
-            audioSession.type = 'playback';
+        const session = audioSession();
+        if (session)
+            session.type = 'playback';
         this.player.play();
-        // After the player: an iPhone gives the buttons to whatever started last.
-        if (this.player.state !== 'paused' && this.player.state !== 'failed')
-            this.start();
+        if (this.player.state === 'paused' || this.player.state === 'failed')
+            return;
+        // Not later, because the first time it has to be in the click.
+        if (this.context.state !== 'running')
+            this.early = true;
+        this.start();
     }
     /** Asks `metadata` about the current song again, for example once its title has been loaded. */
     update() {
@@ -79,6 +93,7 @@ export class MediaControls {
         this.closed = true;
         for (const stop of this.stops)
             stop();
+        clearTimeout(this.timer);
         this.silence.pause();
         URL.revokeObjectURL(this.silence.src);
         if (!navigator.mediaSession)
@@ -102,13 +117,42 @@ export class MediaControls {
         if (this.silence.paused)
             this.silence.play().catch(() => { }); // Not from a click, so there are no buttons yet.
     }
+    get context() { return this.player.output.context; }
     follow() {
         const { state } = this.player;
-        if (state === 'paused' || state === 'failed' || state === 'suspended')
+        if (state === 'suspended')
             this.silence.pause();
-        else
+        else if (state === 'paused' || state === 'failed')
+            this.rest();
+        else {
+            if (this.early)
+                this.silence.pause();
+            this.early = false;
             this.start();
+        }
         this.showPosition();
+    }
+    /** Nothing to hear for now. Only an iPhone, and Safari, need the context to stop too. */
+    rest() {
+        if (!audioSession())
+            return this.silence.pause();
+        clearTimeout(this.timer);
+        this.timer = setTimeout(async () => {
+            const resting = () => this.player.state === 'paused' || this.player.state === 'failed';
+            if (this.closed || this.suspending || !resting())
+                return;
+            this.suspending = true;
+            // The player notices, which pauses the element. If it was asked to play meanwhile, it goes on.
+            let play = false;
+            const stop = this.player.on('state', ({ to }) => { play ||= to === 'playing' || to === 'buffering'; });
+            await this.context.suspend().catch(() => { });
+            stop();
+            this.suspending = false;
+            if (play)
+                this.play();
+            else if (resting())
+                this.silence.pause();
+        }, SUSPEND_AFTER);
     }
     showPosition() {
         const { state, position, duration } = this.player, { mediaSession } = navigator;

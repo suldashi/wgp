@@ -87,7 +87,7 @@ If it fails, the caller removes the folder. `UnreadableAudio` means the file is 
 - **Suspended:** this state comes before all others while the context isn't running. `later` keeps what to do afterwards. The context reports changes late, so calls check `context.state` first, through `contextChanged`.
 - **Hidden tabs:** browsers hold timers back there. `Beat` plays a silent sound of one second again and again, and its `ended` event does the timer's work. It can't help while the page is frozen or the context is suspended.
 
-- **Lock screen:** the player knows nothing about it. `MediaControls` only uses its public API. For Web Audio alone, WebKit shows next and previous but drops them, and handles play and pause itself by stopping the context, so the page never hears of it. If an audio element plays too, WebKit prefers that and sends every button to the page. The element has to start after the context, or the context can still get the buttons.
+- **Lock screen:** the player knows nothing about it. `MediaControls` only uses its public API. For Web Audio alone, WebKit shows next and previous but drops them, and handles play and pause itself by stopping the context, so the page never hears of it. If an audio element plays too, WebKit prefers that and sends every button to the page. Of the two, the one that is playing gets the buttons, or the one that started last. So the element starts after the context, and `rest` suspends the context before the element pauses. A context that is left running, even without sound, takes the play button and does nothing with it.
 
 ### Loading
 

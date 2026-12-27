@@ -24,7 +24,7 @@ Object.assign(globalThis, {
     loop = false; paused = true; src: string;
     constructor(src: string) { this.src = src; element = this; }
     async play() { order.push('element'); this.paused = false; }
-    pause() { this.paused = true; }
+    pause() { if (!this.paused) order.push('element stops'); this.paused = true; }
   },
 });
 
@@ -35,11 +35,16 @@ function fakePlayer(songs = 2) {
     state: 'paused' as State, track: songs ? 0 : -1, position: 0, duration: songs && 60_000, manifest: songs ? {} : undefined, blocked: false,
     on(event: 'state' | 'track', listener: Function) { listeners[event].add(listener); return () => { listeners[event].delete(listener); }; },
     go(to: State) { const from = player.state; player.state = to; for (const listener of listeners.state) listener({ from, to }); },
-    play() { order.push('player'); if (player.blocked || !songs) return; player.go('playing'); },
+    play() { order.push('player'); if (player.blocked || !songs) return; player.output.context.state = 'running'; player.go('playing'); },
     pause() { player.go('paused'); },
     seek(ms: number) { player.position = ms; },
     next() { player.track++; for (const listener of listeners.track) listener({}); },
     previous() { player.track--; for (const listener of listeners.track) listener({}); },
+    output: { context: {
+      state: 'running',
+      /** Finishes a moment later, like the real one. The player then follows. */
+      async suspend() { await null; order.push('suspend'); this.state = 'suspended'; player.go('suspended'); },
+    } },
     listening: () => listeners.state.size + listeners.track.size,
   };
   return player;
@@ -51,8 +56,8 @@ beforeEach(() => {
   order.length = 0; handlers.clear(); position = undefined;
   Object.assign(mediaSession, { metadata: null, playbackState: 'none' });
   browser.mediaSession = mediaSession;
-  browser.audioSession = { type: 'auto' };
-  mock.timers.enable({ apis: ['setInterval'] });
+  delete browser.audioSession;
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 });
 afterEach(() => mock.timers.reset());
 
@@ -83,15 +88,52 @@ test('the buttons control the player, and the position follows', () => {
   controls.close();
 });
 
-test('the silent element starts after the player, also before the context runs', () => {
+/** Lets a promise or two finish. */
+const settle = async () => { for (let n = 0; n < 10; n++) await null; };
+
+test('the silent element starts in the click, and again once the context runs', () => {
+  browser.audioSession = { type: 'auto' };
   const player = fakePlayer(), controls = open(player);
   player.state = 'suspended';
+  player.output.context.state = 'suspended';
   player.blocked = true;
   controls.play();
   assert.deepEqual([order, element.loop, element.paused], [['player', 'element'], true, false]);
   assert.equal((browser.audioSession as { type: string }).type, 'playback');
   player.go('playing');
-  assert.deepEqual(order, ['player', 'element'], 'it was playing already');
+  assert.deepEqual(order, ['player', 'element', 'element stops', 'element'], 'an iPhone gives the buttons to what started last');
+});
+
+test('on an iPhone, a pause suspends the context before the element stops', async () => {
+  browser.audioSession = { type: 'auto' };
+  const player = fakePlayer();
+  open(player);
+  press('play');
+  order.length = 0;
+  press('pause');
+  assert.deepEqual([order, mediaSession.playbackState], [[], 'paused'], 'the sound can still fade out');
+  mock.timers.tick(300);
+  await settle();
+  assert.deepEqual([order, player.state], [['suspend', 'element stops'], 'suspended']);
+  press('play');
+  assert.deepEqual([player.state, element.paused, mediaSession.playbackState], ['playing', false, 'playing']);
+});
+
+test('playing again right after a pause is never lost', async () => {
+  browser.audioSession = { type: 'auto' };
+  const player = fakePlayer();
+  open(player);
+  press('play'); press('pause');
+  mock.timers.tick(200);
+  press('play');
+  mock.timers.tick(300);
+  await settle();
+  assert.deepEqual([player.state, player.output.context.state], ['playing', 'running'], 'before it is suspended');
+  press('pause');
+  mock.timers.tick(300);
+  press('play'); // the context hasn't stopped yet
+  await settle();
+  assert.deepEqual([player.state, player.output.context.state, element.paused], ['playing', 'running', false], 'while it is');
 });
 
 test('the element only plays while the player does', () => {
