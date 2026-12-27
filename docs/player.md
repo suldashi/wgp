@@ -7,6 +7,7 @@ The browser side of wgp. Start with the [README](../README.md) for a first page 
 - [Scrubbing and winding](#scrubbing-and-winding)
 - [The AudioContext](#the-audiocontext)
 - [States and errors](#states-and-errors)
+- [Lock screen and car](#lock-screen-and-car)
 - [Memory and disk](#memory-and-disk)
 - [Your own fetch](#your-own-fetch)
 - [Visualisations and effects](#visualisations-and-effects)
@@ -175,6 +176,39 @@ try {
   showError(error);
 }
 ```
+
+## Lock screen and car
+
+`MediaControls` shows the song on the lock screen, in a car and next to media keys, and lets their buttons control the player. It is a separate import, so it costs nothing if you don't use it:
+
+```ts
+import { MediaControls } from '@suldashi/wgp/controls';
+
+const controls = new MediaControls(player, {
+  metadata: track => ({ title: songs[track].title, artist: songs[track].artist }),
+});
+
+playButton.onclick = () => controls.play(); // instead of player.play()
+```
+
+- **Start with `controls.play()`** from a click or tap. Browsers only pass the buttons on while an `<audio>` element plays, so it also starts a silent one, which then follows the player by itself.
+- **`metadata`** is called for every song that becomes the current one. It returns what [`MediaMetadata`](https://developer.mozilla.org/en-US/docs/Web/API/MediaMetadata/MediaMetadata) takes: `title`, `artist`, `album` and `artwork`. If you only know them later, call `controls.update()` then.
+- **`actions`** changes what the buttons do, by their [Media Session names](https://developer.mozilla.org/en-US/docs/Web/API/MediaSession/setActionHandler). `play`, `pause`, `previoustrack`, `nexttrack` and `seekto` work without it. Null removes one:
+
+  ```ts
+  new MediaControls(player, {
+    actions: {
+      previoustrack: () => player.position > 3000 ? player.seek(0) : player.previous(),
+      seekto: null,
+    },
+  });
+  ```
+- **`controls.close()`** takes everything back, and the player plays on. Call it before `player.close()`.
+- **Make one for a page**, because the page has only one lock screen.
+- **It makes the page a music app** on an iPhone, as [above](#the-iphones-silent-switch): it plays on silent, and pauses music from other apps.
+- **With a Content Security Policy**, allow `media-src blob:`, which is where the silence comes from.
+
+The system decides which buttons and details it shows.
 
 ## Memory and disk
 

@@ -80,6 +80,7 @@
 </footer>
 
 <script type="module">
+  import { MediaControls } from './player/controls.js';
   import { Player } from './player/player.js';
 
   // Each has its own folder, made with `npm run convert -- --waveform`.
@@ -168,11 +169,7 @@
     // --- Controls
 
     const active = () => player.state === 'playing' || player.state === 'buffering';
-    function play() {
-      // So an iPhone on silent plays it too, like a music app.
-      if ('audioSession' in navigator) navigator.audioSession.type = 'playback';
-      player.play();
-    }
+    const play = () => controls.play();
     const toggle = () => active() ? player.pause() : play();
     $('play').onclick = toggle;
     $('next').onclick = () => player.next();
@@ -208,6 +205,7 @@
     }
 
     $('clear').onclick = async () => {
+      controls.close();
       player.close();
       await Player.clearDisk();
       await context.close();
@@ -217,34 +215,10 @@
 
     // --- Lock screen and car
 
-    if ('mediaSession' in navigator) {
-      const { mediaSession } = navigator;
-      const showSong = () => {
-        const { title } = songs[player.track];
-        mediaSession.metadata = new MediaMetadata({ title, artist: 'Kevin MacLeod', album: 'wgp example' });
-        showPosition();
-      };
-      const showPosition = () => {
-        const { duration, position } = player;
-        mediaSession.playbackState = active() ? 'playing' : 'paused';
-        mediaSession.setPositionState?.({ duration: duration / 1000, position: Math.min(position, duration) / 1000 });
-      };
-      // An iPhone handles play and pause by itself, by stopping and resuming the AudioContext, which the player follows.
-      const actions = {
-        nexttrack: () => player.next(),
-        previoustrack: previous,
-        seekto: ({ seekTime }) => player.seek(seekTime * 1000),
-      };
-      for (const [action, act] of Object.entries(actions)) {
-        // Browsers refuse actions they don't know.
-        try { mediaSession.setActionHandler(action, details => { act(details); showPosition(); }); } catch {}
-      }
-      player.on('track', showSong);
-      player.on('state', showPosition);
-      const timer = setInterval(showPosition, 1000); // for moving while it plays, which isn't another state
-      $('clear').addEventListener('click', () => { clearInterval(timer); mediaSession.metadata = null; mediaSession.playbackState = 'none'; });
-      showSong();
-    }
+    const controls = new MediaControls(player, {
+      metadata: track => ({ title: songs[track].title, artist: 'Kevin MacLeod', album: 'wgp example' }),
+      actions: { previoustrack: previous },
+    });
 
     // --- What you see
 

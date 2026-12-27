@@ -18,6 +18,7 @@
   ],
   "exports": {
     ".": "./dist/player.js",
+    "./controls": "./dist/controls.js",
     "./manifest": "./dist/manifest.js",
     "./serve": "./dist/serve.js",
     "./transcode": "./dist/transcode.js"

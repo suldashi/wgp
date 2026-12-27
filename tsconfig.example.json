@@ -6,5 +6,5 @@
     "outDir": "examples/static/player"
   },
   "include": [],
-  "files": ["src/player.ts"]
+  "files": ["src/player.ts", "src/controls.ts"]
 }

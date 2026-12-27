@@ -33,6 +33,7 @@ npm run convert -- "/path/to/song.mp3"   # one song per folder
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
 | `src/clock.ts` | browser | A steady position from the jittery audio clock |
 | `src/beat.ts` | browser | Keeps timers going in a hidden tab |
+| `src/controls.ts` | browser | Optional, its own import. `MediaControls`: lock screen, car and media keys, through a silent `<audio>` |
 | `scripts/convert.ts` | Node.js | Prepares one song from the command line |
 | `examples/static/` | browser | Page with four songs and a compiled copy of the player, published on GitHub Pages |
 | `examples/server/` | Node.js | Takes uploads, prepares and serves them. No packages of its own: it finds `@suldashi/wgp` in this one, so it needs `dist/` |
@@ -85,6 +86,8 @@ If it fails, the caller removes the folder. `UnreadableAudio` means the file is 
 - **Safari** leaves the MP3 encoder's delay in, so chunks are 576 samples late. `bufferStart` sees that from the length and skips it.
 - **Suspended:** this state comes before all others while the context isn't running. `later` keeps what to do afterwards. The context reports changes late, so calls check `context.state` first, through `contextChanged`.
 - **Hidden tabs:** browsers hold timers back there. `Beat` plays a silent sound of one second again and again, and its `ended` event does the timer's work. It can't help while the page is frozen or the context is suspended.
+
+- **Lock screen:** the player knows nothing about it. `MediaControls` only uses its public API. For Web Audio alone, WebKit shows next and previous but drops them, and handles play and pause itself by stopping the context, so the page never hears of it. If an audio element plays too, WebKit prefers that and sends every button to the page. The element has to start after the context, or the context can still get the buttons.
 
 ### Loading
 
@@ -169,7 +172,7 @@ A stereo song of about 8 minutes, on a Mac: prepared in 6.5 s, into 50 chunks of
 
 ## Open work
 
-- Try it on an iPhone with a phone call and a locked screen.
-- Publish to npm. `package.json` is still marked `private`.
+- Try `MediaControls` on an iPhone and in a car, also after a long pause with the screen locked. Not confirmed there yet.
+- Try it on an iPhone with a phone call.
 - Open long playlists faster, without one request per manifest. Undecided.
 - Offline use. Chunks are on disk, but manifests aren't.
