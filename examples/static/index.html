@@ -69,7 +69,7 @@
   </div>
   <div class="join">
     <p>The thin lines in the waveform are where one file ends and the next begins. You can also drag across it, or hold the double arrows.</p>
-    <button id="join">Play the next join</button>
+    <button id="join">Play from the next line</button>
   </div>
   <ol id="list"></ol>
 </main>
@@ -178,11 +178,11 @@
     $('next').onclick = () => player.next();
     $('previous').onclick = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
     $('join').onclick = () => {
-      // From 3 seconds before it. After the last one, the first again.
+      // Exactly to the next line in the waveform. After the last one, to the next song, and from the last song to the first.
       const { chunkSamples, chunks } = player.manifest, length = chunkSamples / RATE * 1000;
-      let join = Math.floor((player.position + 3001) / length) + 1;
-      if (join >= chunks.length) join = 1;
-      player.seek(join * length - 3000);
+      const join = Math.floor(player.position / length) + 1;
+      if (join < chunks.length) player.seek(join * length);
+      else player.select((player.track + 1) % songs.length);
       play();
     };
 
