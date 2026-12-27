@@ -69,7 +69,7 @@ Breaking one of these causes bugs that are hard to notice.
 **Preparing**
 - Don't trust ffmpeg's exit code alone. There is none when it is killed, and with a full disk it is 0 without `-xerror`.
 - Write the manifest last. If it exists, the song is complete.
-- Never change the original, and never serve it unless `preserveMp3` asks for that.
+- Never change the original.
 - Only accept the containers in `FORMATS`, and pass the one ffprobe found to ffmpeg explicitly. Others, such as playlists, can open other files.
 
 **Tests**
@@ -82,10 +82,10 @@ Breaking one of these causes bugs that are hard to notice.
 
 `probe` asks ffprobe for the format, channels and length, whatever the file is called. Then `prepareSong` makes one MP3:
 
-- **An MP3 up to the chosen bitrate** is copied frame by frame. `findFrames` reads the header of every frame, and gives up on whatever it isn't sure of: anything but MPEG-1 Layer III, a file that changes its rate or channels, and anything between two frames.
+- **An MP3** is served as it is, unless `forceReencode` is set. `findFrames` reads the header of every frame, and gives up on whatever it isn't sure of: anything but MPEG-1 Layer III, a file that changes its rate or channels, and anything between two frames. `mapSong` adds where the frames start in the file.
 - **Anything else** is decoded to 48 kHz (or 44.1), mono or stereo, and encoded by a second ffmpeg. It gets 0.1 seconds of made-up sound at both ends, where `continuation` turns the song around that point.
 
-With `preserveMp3` an MP3 is checked in the same way, but then the original bytes are served, and `mapSong` adds where the frames start in them. Otherwise the file ends up with only its frames. The one that describes the file goes too, after `findFrames` has read from it how much padding the encoder added. Then `check` decodes the result from start to end, and measures the waveform on the way. If a copied MP3 fails that, it is encoded instead.
+An encoded MP3 ends up with only its frames. The one that describes the file goes, after `findFrames` has read from it how much padding the encoder added. Then `check` decodes the result from start to end, and measures the waveform on the way. If a copied MP3 fails that, it is encoded instead.
 
 `mapSong` finds the bytes for every 5 seconds: at least 12 frames before and 6 after. `skip` is the distance from the first of those to the time on the map, and for the first chunk that is all the padding: what the encoder added, the 529 samples of the decoder, and the made-up sound.
 
@@ -148,7 +148,7 @@ It plays a 440 Hz tone and checks every sample that leaves `player.output`.
 | Peak: sounds that add up | 0.34 | 0.67 |
 | Join: difference from the tone | 0.0004 | 0.021 if one sample off |
 
-Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back in about 80 tries. WebKit once had one of 0.071 while seeking, in the middle of a block, when ffmpeg and a dev server were busy on the same computer. It didn't come back in two runs with nothing else going on. If one does, look at the place in the message: right between two blocks it can be the recorder, anywhere else it is the player.
+Three clicks are unexplained. Chromium once had one of 0.055 that didn't come back in about 80 tries. WebKit once had one of 0.071 while seeking, in the middle of a block, when ffmpeg and a dev server were busy on the same computer. It didn't come back in two runs with nothing else going on. Chromium once had one of 0.342 while scrubbing, which is the full height of the tone, on a multiple of 128 samples. That is where the browser hands over sound, so a sound may have started too late, after its fade. It didn't come back in 12 tries. If one does, look at the place in the message: right between two blocks it can be the recorder, anywhere else it is the player.
 
 ## Decisions
 
@@ -156,8 +156,8 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 |---|---|
 | MP3 | iOS 18.3.2 couldn't decode Ogg, and WebKit cut samples off Ogg Vorbis. MP3 has the exact length everywhere, apart from Safari's fixed delay. |
 | One MP3 and byte ranges, not separate files | Much less to make and keep track of, and an MP3 can keep its sound. It needs a server with `Range`, which nearly all have. |
-| A new MP3 by default, not the upload | Uploads can hold private tags, or things that aren't sound. |
-| A packed manifest that starts with JSON | Much smaller than JSON, and still easy to recognise. |
+| MP3s are copied as they are | Fast, and nothing is lost. `forceReencode` is for uploads that may hold more than sound. |
+| A manifest in JSON, with packed positions | It fits in a database, any tool can read and change the rest, and the positions would otherwise be most of it. |
 | One stream for encoding | Encoding in pieces would use more cores, but the pieces have to be joined between frames that depend on each other. |
 | Waveform optional, in its own file | It was 748 of 749 KB of the manifest, and the player doesn't use it. |
 | One hash for the song, not one for every chunk | Hashes were three quarters of the manifest. All it costs is that a part can't be checked before it is kept. |
@@ -172,7 +172,7 @@ Two clicks are unexplained. Chromium once had one of 0.055 that didn't come back
 
 ## Measured
 
-A stereo song of about 8 minutes, on a Mac: prepared in 0.7 s if it is an MP3 that keeps its sound, and in 19 s if it is encoded. At 192 kbit/s that makes an MP3 of 11.5 MB and a manifest of 1.3 KB for 97 chunks. The player holds about 13 MB decoded, where the whole song would take about 190 MB.
+A stereo song of about 8 minutes, on a Mac: prepared in 0.7 s if it is an MP3, and in 19 s if it is encoded. At 192 kbit/s that makes an MP3 of 11.5 MB and a manifest of 1.6 KB for 97 chunks. The player holds about 13 MB decoded, where the whole song would take about 190 MB.
 
 Chunks have some bytes in common, so listeners download 1.09 times the size of the MP3, or 1.17 times if its rate isn't that of the player.
 
@@ -183,7 +183,7 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - `prepareSong` has no time limit unless the app passes a `signal`.
 - A server that needs more than 10 seconds to start answering counts as stalled, every time.
 - A part whose size differs from the manifest is tried forever, and so is a server without `Range`.
-- An MP3 that keeps its sound and ends in the middle of a sound is off by up to 0.03 in its last 1000 samples, whatever decodes it. The browser test allows that where two of them join, but nowhere else.
+- A copied MP3 that ends in the middle of a sound is off by up to 0.03 in its last 1000 samples, whatever decodes it. The browser test allows that where two of them join, but nowhere else.
 - Playback stops at a missing chunk. The app has to `seek` past it.
 - Removing the current song isn't gapless, and changing the next one in the last instant can click.
 - Long playlists open slowly: about 25 seconds for 1000 songs at 100 ms per request.

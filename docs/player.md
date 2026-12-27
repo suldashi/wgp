@@ -38,7 +38,7 @@ Times are in milliseconds, within the current song.
 Give `Player.open` one manifest address or a list. The first song is the current one:
 
 ```ts
-const player = await Player.open(context, ['/songs/123/manifest.bin', '/songs/456/manifest.bin']);
+const player = await Player.open(context, ['/songs/123/manifest.json', '/songs/456/manifest.json']);
 player.on('track', ({ from, to }) => {}); // another song is the current one
 
 player.next();
@@ -52,7 +52,7 @@ player.tracks;      // every song's manifest
 The playlist can be changed at any time:
 
 ```ts
-await player.add('/songs/789/manifest.bin'); // at the end, one song or a list
+await player.add('/songs/789/manifest.json'); // at the end, one song or a list
 player.move(2, 0);                            // from one place to another
 player.remove(1);
 await player.setPlaylist([/* manifests */]);  // replaces all of it, and stops
@@ -170,7 +170,7 @@ If a manifest can't be loaded there is no player yet, so `Player.open` rejects i
 const showError = error => {}; // tell the listener
 
 try {
-  const player = await Player.open(context, '/songs/123/manifest.bin');
+  const player = await Player.open(context, '/songs/123/manifest.json');
   player.on('error', showError);
 } catch (error) {
   showError(error);

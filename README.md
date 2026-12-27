@@ -60,9 +60,9 @@ import { prepareSong } from '@suldashi/wgp/transcode';
 await prepareSong('song.flac', 'songs/123');
 ```
 
-This makes one MP3 and a small manifest that says where to find each part of it. The original stays as it is.
+This makes one MP3, or copies the song if it already is one, and a small manifest that says where to find each part of it. The original stays as it is.
 
-**3. Serve the folder** your own way. The player only needs to download `manifest.bin` and parts of the `song.mp3` next to it, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
+**3. Serve the folder** your own way. The player only needs to download `manifest.json` and parts of the `song.mp3` next to it, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
 
 **4. Play it** in the browser:
 
@@ -70,7 +70,7 @@ This makes one MP3 and a small manifest that says where to find each part of it.
 import { Player } from '@suldashi/wgp';
 
 const context = new AudioContext({ sampleRate: 48000 }); // the rate songs are prepared with
-const player = await Player.open(context, '/songs/123/manifest.bin');
+const player = await Player.open(context, '/songs/123/manifest.json');
 
 playButton.onclick = () => player.play(); // browsers only allow sound after a click or tap
 ```
@@ -111,7 +111,7 @@ Then open the address it prints.
 
 ### Your own song
 
-To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.bin` next to the song, so give every song its own folder. `--bitrate=128` changes the bitrate, and `--preserve-mp3` keeps an MP3 exactly as it is.
+To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.json` next to the song, so give every song its own folder. An MP3 is copied as it is, unless you add `--force-reencode`. `--bitrate=128` changes the bitrate for whatever is encoded.
 
 ## Your own server
 

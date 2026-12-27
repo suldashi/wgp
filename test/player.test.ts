@@ -112,8 +112,8 @@ beforeEach(() => {
     if (name.endsWith('.mp3')) files.push(song + parseInt(name));
     const key = held.has(name) ? name : `${song}/${name}`;
     if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
-    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : broken.has(name) ? 500 : range ? 206 : 200, headers: new Headers(retryAfter ? { 'retry-after': retryAfter } : {}), url: url.href, arrayBuffer: async () => name.endsWith('.bin')
-      ? encodeManifest({ ...song === 'b' ? short : song === 'tiny' ? tiny : song === 'long' ? long : manifest, sampleRate: rate }).buffer
+    return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : broken.has(name) ? 500 : range ? 206 : 200, headers: new Headers(retryAfter ? { 'retry-after': retryAfter } : {}), url: url.href, arrayBuffer: async () => name.endsWith('.json')
+      ? new TextEncoder().encode(encodeManifest({ ...song === 'b' ? short : song === 'tiny' ? tiny : song === 'long' ? long : manifest, sampleRate: rate })).buffer
       : { song, chunk: parseInt(name), byteLength: cut.has(name) ? 600 : 1000, slice() { return this; } } };
   });
 });
@@ -124,7 +124,7 @@ afterEach(() => {
 
 const newContext = (sampleRate = RATE) => new FakeContext({ sampleRate }) as unknown as AudioContext;
 
-async function open(urls: string | string[] = 'manifest.bin', options?: PlayerOptions) {
+async function open(urls: string | string[] = 'manifest.json', options?: PlayerOptions) {
   const player = await Player.open(newContext(), urls, options), states: string[] = [];
   players.push(player);
   player.on('state', ({ to }) => states.push(to));
@@ -247,7 +247,7 @@ test('going somewhere else after a chunk has failed plays on from there', async 
     [async p => { p.wind(-4); await pass(200); p.wind(0); }, 0, 39_000],
   ];
   for (const [go, track, from] of ways) {
-    const { player } = await open(['a/manifest.bin', 'b/manifest.bin']);
+    const { player } = await open(['a/manifest.json', 'b/manifest.json']);
     player.on('error', () => {});
     await pass(500);
     player.seek(39_500);
@@ -272,13 +272,13 @@ test('going somewhere else after a chunk has failed plays on from there', async 
 
 test('play goes on with a song that was added after the end', async () => {
   for (const suspended of [false, true]) {
-    const { player } = await open('b/manifest.bin');
+    const { player } = await open('b/manifest.json');
     await pass(300);
     player.seek(14_900);
     player.play();
     await pass(500);
     assert.deepEqual([player.state, player.position], ['paused', player.duration]);
-    void player.add('a/manifest.bin');
+    void player.add('a/manifest.json');
     await pass(500);
     assert.deepEqual([player.state, player.track], ['paused', 0], 'waits for play');
     if (suspended) context.stop();
@@ -331,7 +331,7 @@ test('other calls end scrubbing, and know whether it was playing', async () => {
     ['the end of a song', p => { p.scrub(p.duration); p.endScrub(); }, ['playing', 1]],
   ];
   for (const [name, act, [state, track]] of cases) {
-    const { player } = await open(['b/manifest.bin', 'c/manifest.bin']);
+    const { player } = await open(['b/manifest.json', 'c/manifest.json']);
     await pass(1000);
     player.play();
     await pass(100);
@@ -399,7 +399,7 @@ test('while suspended it remembers what it is asked, and does that later', async
     ['scrub and wind', p => { p.scrub(3000); p.wind(4); p.wind(0); }, ['playing', 0, 3000]],
   ];
   for (const [name, act, [state, track, position]] of cases) {
-    const { player, states } = await open(['b/manifest.bin', 'c/manifest.bin']);
+    const { player, states } = await open(['b/manifest.json', 'c/manifest.json']);
     await pass(1000);
     player.seek(2000);
     player.play();
@@ -418,7 +418,7 @@ test('while suspended it remembers what it is asked, and does that later', async
 
 test('before the first click it is suspended, and only play, wind and scrub try to change that', async () => {
   const blocked = new FakeContext({ sampleRate: RATE }), allow = blocked.block();
-  const player = await Player.open(blocked as unknown as AudioContext, 'manifest.bin');
+  const player = await Player.open(blocked as unknown as AudioContext, 'manifest.json');
   await pass(100);
   assert.equal(player.state, 'suspended');
   player.play(); // too early, so the browser does nothing
@@ -492,7 +492,7 @@ test('ignores numbers that aren\'t', async () => {
 test('a listener that throws doesn\'t stop the player, and its error isn\'t lost', async () => {
   const thrown: string[] = [];
   mock.method(globalThis, 'queueMicrotask', (act: () => void) => { try { act(); } catch (error) { thrown.push(String(error)); } });
-  const { player } = await open(['b/manifest.bin', 'c/manifest.bin']), heard: unknown[] = [];
+  const { player } = await open(['b/manifest.json', 'c/manifest.json']), heard: unknown[] = [];
   player.on('track', () => { throw new Error('app bug'); });
   player.on('track', event => heard.push(event));
   await pass(1000);
@@ -507,7 +507,7 @@ test('a listener that throws doesn\'t stop the player, and its error isn\'t lost
 test('a listener can empty the playlist, whatever the player was doing', async () => {
   const acts: ((p: Player) => void)[] = [() => {}, p => p.seek(5), p => p.scrub(5), p => p.wind(4), p => p.next(), p => p.previous(), p => p.select(1), p => p.remove(1), p => p.move(0, 1), p => p.pause()];
   for (const act of acts) {
-    const { player } = await open(['b/manifest.bin', 'c/manifest.bin']);
+    const { player } = await open(['b/manifest.json', 'c/manifest.json']);
     player.on('track', () => { while (player.track >= 0) player.remove(0); });
     await pass(1000);
     player.play();
@@ -521,7 +521,7 @@ test('a listener can empty the playlist, whatever the player was doing', async (
 });
 
 test('next goes on from the song you hear, even if it only just began', async () => {
-  const { player } = await open(['b/manifest.bin', 'c/manifest.bin', 'd/manifest.bin']);
+  const { player } = await open(['b/manifest.json', 'c/manifest.json', 'd/manifest.json']);
   await pass(1000);
   player.play();
   await pass(14_900);
@@ -560,7 +560,7 @@ test('the context belongs to the app: closing the player leaves it open, and clo
   assert.equal(own.state, 'running');
   assert.ok(started.length && started.every(s => s.stopped !== undefined), 'but silences its own sound');
 
-  const shared = own as unknown as AudioContext, second = await Player.open(shared, 'manifest.bin');
+  const shared = own as unknown as AudioContext, second = await Player.open(shared, 'manifest.json');
   await pass(100);
   second.play();
   await pass(100);
@@ -576,11 +576,11 @@ test('the context belongs to the app: closing the player leaves it open, and clo
 test('a context that can\'t be used is refused, without leaving the disk open', async () => {
   const closed = mock.fn(), disk = { limit: 0, has: () => false, close: closed } as unknown as Disk;
   mock.method(Disk, 'openSoon', async () => disk);
-  await assert.rejects(Player.open(newContext(44100), 'manifest.bin'), /sample rate is 1000, but the AudioContext's is 44100/);
+  await assert.rejects(Player.open(newContext(44100), 'manifest.json'), /sample rate is 1000, but the AudioContext's is 44100/);
   assert.equal(closed.mock.callCount(), 1);
   const context = newContext();
   await context.close();
-  await assert.rejects(Player.open(context, 'manifest.bin'), /is closed/);
+  await assert.rejects(Player.open(context, 'manifest.json'), /is closed/);
   assert.equal(closed.mock.callCount(), 2);
 });
 
@@ -608,9 +608,9 @@ test('gets everything with the fetch of the app', async () => {
     mine.push(String(input));
     return { ...await theirs(input, init), url: '' };
   };
-  const { player } = await open('http://x/song/manifest.bin', { fetch: custom });
+  const { player } = await open('http://x/song/manifest.json', { fetch: custom });
   await pass(100);
-  await player.add('http://x/b/manifest.bin');
+  await player.add('http://x/b/manifest.json');
   await pass(100);
   assert.equal(mine.length, asked.length);
   assert.ok(mine.includes('http://x/song/song.mp3') && mine.includes('http://x/b/song.mp3'));
@@ -620,7 +620,7 @@ test('downloads the whole song from the playhead on, but what is needed now goes
   held.set('3.mp3', () => {});
   const { player } = await open();
   await pass(100);
-  assert.deepEqual(asked, ['manifest.bin', '0.mp3', '1.mp3', '2.mp3', '3.mp3'], 'waits for 3 before getting 4');
+  assert.deepEqual(asked, ['manifest.json', '0.mp3', '1.mp3', '2.mp3', '3.mp3'], 'waits for 3 before getting 4');
   held.get('3.mp3')!();
   await pass(100);
   assert.deepEqual(asked.slice(5), ['4.mp3']);
@@ -743,7 +743,7 @@ test('errors go to the callback, or to the console if there is none', async () =
   assert.deepEqual([errors.length, logged.callCount()], [1, 2], 'back to the console');
 });
 
-const playlist = ['a/manifest.bin', 'b/manifest.bin', 'c/manifest.bin'];
+const playlist = ['a/manifest.json', 'b/manifest.json', 'c/manifest.json'];
 
 test('a playlist plays every song in turn, then pauses at the end of the last', async () => {
   const { player } = await open(playlist), tracks: number[][] = [];
@@ -763,7 +763,7 @@ test('a playlist plays every song in turn, then pauses at the end of the last', 
 });
 
 test('one song is a playlist with only that song', async () => {
-  const { player } = await open('b/manifest.bin');
+  const { player } = await open('b/manifest.json');
   assert.deepEqual([player.tracks, player.track], [[short], 0]);
   assert.deepEqual(player.manifest, player.tracks[0]);
   player.next();
@@ -819,12 +819,12 @@ test('winding or seeking to the end of a song goes on to the next, if it was pla
 });
 
 test('opening a playlist needs the manifests of all its songs', async () => {
-  absent.add('manifest.bin');
-  await assert.rejects(open(playlist), /404 for .*manifest\.bin/);
+  absent.add('manifest.json');
+  await assert.rejects(open(playlist), /404 for .*manifest\.json/);
 });
 
 test('gets what is near first, then the starts of the next songs, then the rest of this one', async () => {
-  const { player } = await open(['a', 'b', 'c', 'd', 'e'].map(song => `${song}/manifest.bin`));
+  const { player } = await open(['a', 'b', 'c', 'd', 'e'].map(song => `${song}/manifest.json`));
   await pass(1000);
   assert.deepEqual(files, ['a0', 'a1', 'a2', 'b0', 'c0', 'd0', 'a3', 'a4']);
   files = [];
@@ -862,7 +862,7 @@ test('stays within the memory it is given', async () => {
 });
 
 test('short chunks are lined up just as far ahead, also next to a song with long ones', async () => {
-  const { player, states } = await open(['tiny/manifest.bin', 'b/manifest.bin']);
+  const { player, states } = await open(['tiny/manifest.json', 'b/manifest.json']);
   await pass(3000);
   player.play();
   assert.equal(started.length, 21, 'this one and 20 seconds more');
@@ -875,7 +875,7 @@ test('short chunks are lined up just as far ahead, also next to a song with long
 test('with chunks longer than it looks ahead, the next one is still always ready', async () => {
   for (const memoryMB of [64, 0]) {
     started = [];
-    const { player, states } = await open('long/manifest.bin', { memoryMB });
+    const { player, states } = await open('long/manifest.json', { memoryMB });
     await pass(1000);
     player.play();
     await pass(1000);
@@ -988,15 +988,15 @@ test('the next song can be changed when it is already lined up, without a gap or
 });
 
 test('adding a song near the end plays it without a gap, and leaves what was lined up alone', async () => {
-  const { player, states } = await open(['a/manifest.bin']);
+  const { player, states } = await open(['a/manifest.json']);
   let changed = 0;
   player.on('playlist', () => changed++);
   await pass(1000);
   player.play();
   await pass(43_000);
-  void player.add('b/manifest.bin');
+  void player.add('b/manifest.json');
   await pass(200);
-  void player.add(['c/manifest.bin', 'd/manifest.bin']);
+  void player.add(['c/manifest.json', 'd/manifest.json']);
   await pass(17_500);
   assert.deepEqual(songsOf(player), [45, 15, 45, 45]);
   assert.equal(changed, 2);
@@ -1026,7 +1026,7 @@ test('removing the current song goes on with the next, or with the one before at
 });
 
 test('an app can remove every song once it has played, whatever made it change', async () => {
-  const { player } = await open(['a/manifest.bin', 'b/manifest.bin', 'c/manifest.bin', 'b/manifest.bin']);
+  const { player } = await open(['a/manifest.json', 'b/manifest.json', 'c/manifest.json', 'b/manifest.json']);
   player.on('track', ({ from }) => { if (from >= 0) player.remove(from); });
   await pass(1000);
   player.seek(44_000);
@@ -1037,7 +1037,7 @@ test('an app can remove every song once it has played, whatever made it change',
   assert.deepEqual([songsOf(player), player.track], [[45, 15], 0]);
   player.remove(0);
   assert.deepEqual([songsOf(player), player.track], [[15], 0], 'only the one that was asked for');
-  void player.setPlaylist(['a/manifest.bin', 'b/manifest.bin']);
+  void player.setPlaylist(['a/manifest.json', 'b/manifest.json']);
   await pass(100);
   assert.deepEqual([songsOf(player), player.track], [[45, 15], 0]);
 });
@@ -1049,7 +1049,7 @@ test('a new playlist stops the sound, and forgets the old songs', async () => {
   await pass(16_000);
   player.next();
   await pass(1000);
-  void player.setPlaylist(['d/manifest.bin', 'b/manifest.bin']);
+  void player.setPlaylist(['d/manifest.json', 'b/manifest.json']);
   await pass(100);
   assert.deepEqual([songsOf(player), player.track, player.state, player.position], [[45, 15], 0, 'paused', 0]);
   assert.ok(started.filter(s => s.at + 10 > now / 1000).every(s => s.stopped !== undefined));
@@ -1062,25 +1062,25 @@ test('a new playlist stops the sound, and forgets the old songs', async () => {
 });
 
 test('a song whose manifest can\'t be loaded changes nothing, and songs are added in the order you asked', async () => {
-  const { player } = await open(['a/manifest.bin']);
+  const { player } = await open(['a/manifest.json']);
   await pass(1000);
   player.play();
-  absent.add('manifest.bin');
-  await assert.rejects(player.add('b/manifest.bin'), /404/);
-  await assert.rejects(player.setPlaylist('b/manifest.bin'), /404/);
+  absent.add('manifest.json');
+  await assert.rejects(player.add('b/manifest.json'), /404/);
+  await assert.rejects(player.setPlaylist('b/manifest.json'), /404/);
   assert.deepEqual([songsOf(player), player.state], [[45], 'playing']);
   absent.clear();
-  held.set('b/manifest.bin', () => {});
-  const adding = [player.add('b/manifest.bin'), player.add('c/manifest.bin')];
+  held.set('b/manifest.json', () => {});
+  const adding = [player.add('b/manifest.json'), player.add('c/manifest.json')];
   await pass(100);
   assert.equal(player.tracks.length, 1, 'c waits for b');
-  held.get('b/manifest.bin')!();
+  held.get('b/manifest.json')!();
   await Promise.all(adding);
   assert.deepEqual(songsOf(player), [45, 15, 45]);
   for (const [from, to] of [[0, 3], [-1, 0], [1, 1]] as const) player.move(from, to);
   player.remove(3);
   assert.deepEqual(songsOf(player), [45, 15, 45]);
-  const late = player.add('d/manifest.bin');
+  const late = player.add('d/manifest.json');
   player.close();
   await late;
   assert.equal(player.tracks.length, 3);
@@ -1102,7 +1102,7 @@ test('playlist changes while paused, winding or buffering leave the current song
   player.wind(0);
 
   held.set('e/2.mp3', () => {});
-  void player.setPlaylist(['e/manifest.bin', 'b/manifest.bin']);
+  void player.setPlaylist(['e/manifest.json', 'b/manifest.json']);
   await pass(1000);
   player.seek(22_000);
   player.play();
@@ -1116,7 +1116,7 @@ test('playlist changes while paused, winding or buffering leave the current song
 
 test('the playlist can become empty, and playing it is an error', async () => {
   for (const empty of [(p: Player) => p.remove(0), (p: Player) => p.setPlaylist([])]) {
-    const { player, states } = await open(['a/manifest.bin']), errors: unknown[] = [], tracks: unknown[] = [];
+    const { player, states } = await open(['a/manifest.json']), errors: unknown[] = [], tracks: unknown[] = [];
     player.on('error', error => errors.push(error));
     player.on('track', event => tracks.push(event));
     await pass(1000);
@@ -1139,7 +1139,7 @@ test('the playlist can become empty, and playing it is an error', async () => {
     assert.deepEqual([errors.length, files, started], [1, [], []]);
 
     // It is as good as new.
-    void player.add(['c/manifest.bin', 'b/manifest.bin']);
+    void player.add(['c/manifest.json', 'b/manifest.json']);
     await pass(1000);
     assert.deepEqual([songsOf(player), player.track, player.state, player.position], [[45, 15], 0, 'paused', 0]);
     assert.deepEqual(tracks.slice(1), [{ from: -1, to: 0 }]);
@@ -1160,13 +1160,13 @@ test('a player can be opened without songs, and closed again', async () => {
   player.play();
   assert.deepEqual([player.state, logged.callCount()], ['paused', 1]);
   assert.match(String(logged.calls[0]!.arguments[1]), /nothing to play/);
-  void player.setPlaylist('a/manifest.bin');
+  void player.setPlaylist('a/manifest.json');
   await pass(1000);
   player.play();
   await pass(100);
   assert.deepEqual([player.track, player.state], [0, 'playing']);
   rate = 44100;
-  await assert.rejects(player.add('b/manifest.bin'), /sample rate is 44100/);
+  await assert.rejects(player.add('b/manifest.json'), /sample rate is 44100/);
   assert.equal(player.state, 'playing');
   player.close();
   (await Player.open(newContext(), [])).close();
@@ -1270,7 +1270,7 @@ test('leaves the server alone for as long as it asks', async () => {
   retryAfter = '60';
   await open();
   await pass(59_000);
-  assert.deepEqual(asked, ['manifest.bin', '0.mp3']);
+  assert.deepEqual(asked, ['manifest.json', '0.mp3']);
   broken.clear();
   await pass(3000);
   assert.deepEqual([...new Set(files)].length, 5);
@@ -1278,7 +1278,7 @@ test('leaves the server alone for as long as it asks', async () => {
 
 test('a file that was cut off, or is a login page, is never played and is replaced by itself', async () => {
   cut = everything();
-  const { player } = await open('manifest.bin', { diskMB: 0 });
+  const { player } = await open('manifest.json', { diskMB: 0 });
   player.play();
   await pass(10_000);
   assert.deepEqual([player.state, started.length], ['buffering', 0]);
@@ -1291,28 +1291,28 @@ test('a file that was cut off, or is a login page, is never played and is replac
 });
 
 test('manifests are tried a few times, and one that never comes doesn\'t block the playlist for good', async () => {
-  broken.add('manifest.bin');
-  const opening = open('a/manifest.bin');
+  broken.add('manifest.json');
+  const opening = open('a/manifest.json');
   await pass(500);
   broken.clear();
   await pass(1000);
   const { player } = await opening;
-  held.set('b/manifest.bin', () => {});
+  held.set('b/manifest.json', () => {});
   let failure: unknown;
-  const adding = player.add('b/manifest.bin').catch(error => { failure = error; }), next = player.add('c/manifest.bin');
+  const adding = player.add('b/manifest.json').catch(error => { failure = error; }), next = player.add('c/manifest.json');
   await pass(50_000);
   await adding;
-  assert.match(String(failure), /No data for 10 seconds from b\/manifest\.bin/);
+  assert.match(String(failure), /No data for 10 seconds from b\/manifest\.json/);
   await next;
   assert.deepEqual(songsOf(player), [45, 45]);
   // Closing doesn't wait for it, and isn't an error.
-  const late = player.add('b/manifest.bin');
+  const late = player.add('b/manifest.json');
   player.close();
   await late;
 });
 
 test('a manifest that is refused, or not to be had soon, is reported at once', async () => {
-  broken.add('manifest.bin');
+  broken.add('manifest.json');
   retryAfter = '60';
   await assert.rejects(open(), /500 for/);
   assert.equal(asked.length, 1);
@@ -1321,7 +1321,7 @@ test('a manifest that is refused, or not to be had soon, is reported at once', a
 test('says once why it is waiting, and again the next time', async () => {
   const logged = mock.method(console, 'warn', () => {}).mock, theirs = globalThis.fetch;
   let mistake = true;
-  const { player } = await open('http://x/song/manifest.bin', { fetch: async (url, options) => {
+  const { player } = await open('http://x/song/manifest.json', { fetch: async (url, options) => {
     if (mistake && String(url).endsWith('.mp3')) throw new TypeError('a mistake in the app');
     return theirs(url, options);
   } });
@@ -1336,7 +1336,7 @@ test('says once why it is waiting, and again the next time', async () => {
   assert.equal(player.state, 'playing');
   player.pause();
   mistake = true;
-  void player.setPlaylist('http://x/b/manifest.bin');
+  void player.setPlaylist('http://x/b/manifest.json');
   await pass(100);
   player.play();
   await pass(10_000);
@@ -1398,16 +1398,16 @@ test('tries again right away when the tab is shown', async () => {
 });
 
 test('finds the MP3 next to the manifest, or wherever it says it is', async () => {
-  const manifest = decodeManifest(await (await globalThis.fetch('manifest.bin')).arrayBuffer());
+  const manifest = decodeManifest(new TextDecoder().decode(await (await globalThis.fetch('manifest.json')).arrayBuffer()));
   const page = globalThis.document;
   Object.assign(globalThis, { document: Object.assign(new EventTarget(), { baseURI: 'https://app.example/repo/page/' }) });
   try {
     for (const [address, file, expected] of [
-      ['../songs/1/manifest.bin', '0.mp3', 'https://app.example/repo/songs/1/0.mp3'],
-      ['/songs/1/manifest.bin?token=x', '0.mp3', 'https://app.example/songs/1/0.mp3'],
-      ['songs/1.bin', '../audio/0.mp3', 'https://app.example/repo/page/audio/0.mp3'],
-      ['songs/1.bin', 'https://cdn.example/0.mp3', 'https://cdn.example/0.mp3'],
-      ['https://cdn.example/1/manifest.bin', '0.mp3', 'https://cdn.example/1/0.mp3'],
+      ['../songs/1/manifest.json', '0.mp3', 'https://app.example/repo/songs/1/0.mp3'],
+      ['/songs/1/manifest.json?token=x', '0.mp3', 'https://app.example/songs/1/0.mp3'],
+      ['songs/1.json', '../audio/0.mp3', 'https://app.example/repo/page/audio/0.mp3'],
+      ['songs/1.json', 'https://cdn.example/0.mp3', 'https://cdn.example/0.mp3'],
+      ['https://cdn.example/1/manifest.json', '0.mp3', 'https://cdn.example/1/0.mp3'],
     ] as const) {
       const asked: string[] = [];
       // Responses made by the app, which have no address.
@@ -1434,8 +1434,8 @@ for (const [browser, click, late] of [['Chromium', 4105, 0], ['WebKit', 3576, 52
     if (data.byteLength > 100) return { sampleRate: 48000, getChannelData: () => Float32Array.from({ length: 6912 }, (_, i) => i === click ? -.2 : .01) };
     return { song: 'mp3', chunk: new Uint8Array(data)[0], sampleRate: RATE, length: 6500 };
   } });
-  const player = await Player.open(context, 'http://x/manifest.bin', { diskMB: 0, fetch: (async (url: URL | string, init?: RequestInit) => {
-    if (String(url).endsWith('.bin')) return new Response(encodeManifest(song));
+  const player = await Player.open(context, 'http://x/manifest.json', { diskMB: 0, fetch: (async (url: URL | string, init?: RequestInit) => {
+    if (String(url).endsWith('.json')) return new Response(encodeManifest(song));
     const range = new Headers(init?.headers).get('range')!, from = Number(/\d+/.exec(range)![0]);
     parts.push([String(url), range]);
     return new Response(new Uint8Array(15).fill((from - 50) / 10), { status: 206 });
@@ -1452,5 +1452,5 @@ for (const [browser, click, late] of [['Chromium', 4105, 0], ['WebKit', 3576, 52
 
 test('says that a song from an older version has to be prepared again', async () => {
   const old = (async () => new Response(JSON.stringify({ ...manifest, version: 4 }))) as typeof fetch;
-  await assert.rejects(Player.open(newContext(), 'http://x/manifest.bin', { fetch: old }), /version 4 .*prepared again/);
+  await assert.rejects(Player.open(newContext(), 'http://x/manifest.json', { fetch: old }), /version 4 .*prepared again/);
 });

@@ -20,7 +20,7 @@ async function loadManifest(url, fetch, signal) {
         try {
             const response = await download(fetch, url, signal);
             // A response that an app made itself has no address. Then it's the one we asked for, relative to the page.
-            return { manifest: decodeManifest(response.file), url: new URL(response.url || url, globalThis.document?.baseURI) };
+            return { manifest: decodeManifest(new TextDecoder().decode(response.file)), url: new URL(response.url || url, globalThis.document?.baseURI) };
         }
         catch (error) {
             const status = error instanceof Refused ? error.status : 0, hold = error instanceof Refused ? error.hold : 0, wait = retryDelay(tries - 1);

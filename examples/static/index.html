@@ -106,7 +106,7 @@
 
   try {
     const context = new AudioContext({ sampleRate: RATE });
-    const player = await Player.open(context, songs.map(song => `${song.dir}/manifest.bin`));
+    const player = await Player.open(context, songs.map(song => `${song.dir}/manifest.json`));
     window.player = player; // to try things in the console
     $('files').textContent = player.tracks.reduce((sum, song) => sum + song.chunks.length, 0);
 

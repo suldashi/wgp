@@ -14,8 +14,6 @@ const RATES = [44100, 48000] as const;
 const POINT = 250;
 /** What ffmpeg calls the containers we accept: MP3, WAV, FLAC, Ogg, AAC, and M4A or MP4. None of them can open other files, as a playlist would. */
 const FORMATS = ['mp3', 'wav', 'flac', 'ogg', 'aac', 'mov'];
-/** An MP3 may be this much over the bitrate before it is encoded again. */
-const TOLERANCE = 1.01;
 
 /** ffprobe or ffmpeg ran, but couldn't make sense of the audio. Any other error isn't about the file: a full disk, or a program that is missing or was stopped. */
 export class UnreadableAudio extends Error {}
@@ -196,13 +194,13 @@ async function check(path: string, { channels }: Frames, rate: number, skip: num
 }
 
 export type PrepareOptions = {
-  /** In kbit/s, 192 by default. Other formats are encoded at this bitrate, and so are MP3s with a higher one. Any other MP3 keeps its sound exactly as it is. */
+  /** In kbit/s, 192 by default. For whatever is encoded. An MP3 normally isn't. */
   bitrate?: number;
   /**
-   * Serves MP3s exactly as they came, byte for byte, whatever their bitrate. That includes titles, pictures and anything else in them.
-   * Other formats are still encoded, and so are MP3s that are damaged or unusual.
+   * Encodes MP3s too, whatever their bitrate, which also removes titles, pictures and anything else in them.
+   * Without it they are served exactly as they came, byte for byte, unless they are damaged or unusual.
    */
-  preserveMp3?: boolean;
+  forceReencode?: boolean;
   /** 48000 by default, or 44100. The player's `AudioContext` has to be made with the same one. */
   sampleRate?: typeof RATES[number];
   /** Also measures the song, for apps that draw it. */
@@ -212,25 +210,25 @@ export type PrepareOptions = {
 };
 
 /**
- * Makes `song.mp3` and `manifest.bin` in `dir`, which has to exist. The song is a new file without any tags or pictures, unless `preserveMp3` is set.
+ * Makes `song.mp3` and `manifest.json` in `dir`, which has to exist. An MP3 is copied as it is, and anything else is encoded. `forceReencode` encodes MP3s too.
  * `source` is only read. The manifest is written last, so if it's there, so is everything else. If it fails, it leaves nothing behind.
- * `reencoded` is false if the source was an MP3 that could keep its sound.
+ * `reencoded` is false if the source was an MP3 that was copied.
  * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
  */
 export async function prepareSong(
-  source: string, dir: string, { bitrate = 192, preserveMp3 = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
+  source: string, dir: string, { bitrate = 192, forceReencode = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
 ): Promise<{ manifest: Manifest; reencoded: boolean; reportedSeconds: number | undefined }> {
   if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
   if (!bitrate || !BITRATES.includes(bitrate)) throw new Error(`The bitrate has to be one of ${BITRATES.slice(1).join(', ')}, not ${bitrate}.`);
   // Also keeps an original with one of these names from being replaced, and browsers keep files for good.
-  for (const name of ['song.mp3', 'waveform.bin', 'manifest.bin']) {
+  for (const name of ['song.mp3', 'waveform.bin', 'manifest.json']) {
     if (await access(join(dir, name)).then(() => true, () => false)) throw new Error(`${dir} already has a ${name}. Every song needs a folder of its own, and the original another name.`);
   }
   const { format, channels, seconds: reportedSeconds } = await probe(source, signal);
 
   const work = await mkdtemp(join(dir, 'preparing-')), song = join(work, 'song.mp3');
   try {
-    /** Writes the MP3 with nothing but its frames, and looks if it plays. */
+    /** Looks if the frames of an MP3 play, and writes them, or all of `original` if they come from that. */
     const finish = async ({ data, frames }: NonNullable<ReturnType<typeof findFrames>>, extra: number, length?: number, original?: Buffer) => {
       const ratio = sampleRate / frames.rate, inFile = frames.starts.length * FRAME;
       const skip = Math.round((frames.before + DECODER_DELAY) * ratio) + extra;
@@ -252,11 +250,9 @@ export async function prepareSong(
     };
 
     let made: Awaited<ReturnType<typeof finish>> | undefined;
-    const original = format === 'mp3' ? await readFile(source, { signal }) : null, found = original && findFrames(original);
-    if (found) {
-      const { data, frames: { starts, rate } } = found, average = data.length * 8 / (starts.length * FRAME / rate) / 1000;
-      if (preserveMp3) made = await finish(found, 0, undefined, original);
-      else if (average <= bitrate * TOLERANCE) made = await finish(found, 0);
+    if (format === 'mp3' && !forceReencode) {
+      const original = await readFile(source, { signal }), found = findFrames(original);
+      if (found) made = await finish(found, 0, undefined, original);
     }
     const reencoded = !made?.manifest;
     if (reencoded) {
@@ -268,10 +264,10 @@ export async function prepareSong(
     const { manifest, wave, problem } = made!;
     if (!manifest) throw new Error(`ffmpeg made an MP3 that doesn't play. ${problem}`);
 
-    await writeFile(join(work, 'manifest.bin'), encodeManifest(manifest));
+    await writeFile(join(work, 'manifest.json'), encodeManifest(manifest));
     if (wave) await writeFile(join(work, 'waveform.bin'), wave.data);
     // Moved once they are whole, so a full disk or a crash can't leave half a song with a manifest.
-    for (const name of ['song.mp3', ...wave ? ['waveform.bin'] : [], 'manifest.bin']) await rename(join(work, name), join(dir, name));
+    for (const name of ['song.mp3', ...wave ? ['waveform.bin'] : [], 'manifest.json']) await rename(join(work, name), join(dir, name));
     return { manifest, reencoded, reportedSeconds };
   } finally {
     await rm(work, { recursive: true, force: true });

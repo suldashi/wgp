@@ -13,11 +13,11 @@ import { prepareSong, UnreadableAudio } from '@suldashi/wgp/transcode';
 type Song = { id: string; title: string; added: number };
 
 const PORT = 3100, MAX_BYTES = 500e6;
-/** In kbit/s. MP3s with a higher one are encoded again. Set it with `BITRATE=128 node examples/server/server.ts`. */
+/** In kbit/s, for whatever is encoded. Set it with `BITRATE=128 node examples/server/server.ts`. */
 const BITRATE = Number(process.env.BITRATE ?? 192);
-/** Serves MP3s exactly as they were uploaded, with their tags. Turn it on with `PRESERVE_MP3=1`. */
-const PRESERVE_MP3 = process.env.PRESERVE_MP3 === '1';
-/** Every song has a folder here, with the upload as it came, the song.mp3 and manifest.bin made from it, and song.json. Only those two are served. */
+/** Encodes MP3s too, which removes their tags. Otherwise they are served exactly as they were uploaded. Turn it on with `FORCE_REENCODE=1`. */
+const FORCE_REENCODE = process.env.FORCE_REENCODE === '1';
+/** Every song has a folder here, with the upload as it came, the song.mp3 and manifest.json made from it, and song.json. Only those two are served. */
 const SONGS = join(import.meta.dirname, 'songs');
 await mkdir(SONGS, { recursive: true });
 
@@ -35,7 +35,7 @@ async function addSong(upload: IncomingMessage, title: string): Promise<Song> {
   await mkdir(dir);
   try {
     await pipeline(upload, createWriteStream(original));
-    await prepareSong(original, dir, { bitrate: BITRATE, preserveMp3: PRESERVE_MP3, signal: AbortSignal.timeout(5 * 60_000) });
+    await prepareSong(original, dir, { bitrate: BITRATE, forceReencode: FORCE_REENCODE, signal: AbortSignal.timeout(5 * 60_000) });
     const song = { id, title, added: Date.now() };
     await writeFile(join(dir, 'song.json'), JSON.stringify(song));
     return song;

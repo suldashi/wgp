@@ -3,8 +3,7 @@
 The server side of wgp. It runs in Node.js and needs [ffmpeg](https://ffmpeg.org) with libmp3lame on the `PATH`, and ffprobe, which normally comes with it.
 
 - [Preparing a song](#preparing-a-song)
-- [Bitrate](#bitrate)
-- [Keeping MP3s as they are](#keeping-mp3s-as-they-are)
+- [MP3s and encoding](#mp3s-and-encoding)
 - [Sample rate](#sample-rate)
 - [The manifest](#the-manifest)
 - [When preparing fails](#when-preparing-fails)
@@ -25,42 +24,35 @@ const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, 
 
 | Option | Default | |
 |---|---|---|
-| `bitrate` | `192` | In kbit/s, one that MP3 has, from 32 to 320. See [Bitrate](#bitrate). |
-| `preserveMp3` | `false` | Serves MP3s exactly as they came. See [Keeping MP3s as they are](#keeping-mp3s-as-they-are). |
+| `forceReencode` | `false` | Encodes MP3s too, instead of copying them. See [MP3s and encoding](#mp3s-and-encoding). |
+| `bitrate` | `192` | For whatever is encoded, in kbit/s. One that MP3 has, from 32 to 320. |
 | `sampleRate` | `48000` | Or `44100`. See [Sample rate](#sample-rate). |
 | `waveform` | `false` | Also writes `waveform.bin`, for apps that draw the song. [`src/manifest.ts`](../src/manifest.ts) describes what is in it. |
 | `signal` | | An `AbortSignal` that stops the work, for example after a time limit. |
 
-The folder then also holds `song.mp3` and `manifest.bin`.
+The folder then also holds `song.mp3` and `manifest.json`.
 
 It takes MP3, WAV, FLAC, Ogg, AAC, M4A and MP4. ffprobe works out the format and channels from the file itself, so an upload's name doesn't matter. Anything else is refused, also a playlist that would make ffmpeg open other files. A mono song stays mono, and more than two channels are mixed down to stereo.
 
-**Listeners don't get the upload itself**, unless you set `preserveMp3`. `song.mp3` is a new file with nothing but audio frames, so titles, pictures, comments and anything else around the sound are gone. It is decoded once from start to end before it is accepted.
+`song.mp3` is always decoded once from start to end before it is accepted.
 
-**Keep the original**, because `song.mp3` is only meant for listening, and you need the original to prepare the song again. It can be in the same folder, under any name but `song.mp3`. If the folder already has a `song.mp3`, `waveform.bin` or `manifest.bin`, `prepareSong` refuses to replace it.
+**Keep the original**, because you need it to prepare the song again. It can be in the same folder, under any name but `song.mp3`. If the folder already has a `song.mp3`, `waveform.bin` or `manifest.json`, `prepareSong` refuses to replace it.
 
-## Bitrate
+## MP3s and encoding
 
-`bitrate` is the highest that listeners have to download:
-
-- **An MP3 at or below it** keeps its sound exactly as it is. Only its frames are copied to the new file, which takes well under a second.
-- **An MP3 above it** is encoded again at this bitrate. For a variable bitrate, the average counts.
-- **Any other format** is encoded at this bitrate.
-- **An MP3 that is damaged or unusual** is encoded too, for example with a sample rate below 32000.
+- **An MP3 is copied as it is**, byte for byte, whatever its bitrate. That takes under a second and loses no quality.
+- **Any other format** is encoded at `bitrate`.
+- **An MP3 that is damaged or unusual** is encoded too, for example with a sample rate below 32000, because the player couldn't find its way in it.
 
 `reencoded` says which it was. Encoding takes about a second for every 20 to 30 seconds of music.
 
-An MP3 that keeps its sound can still hold hidden data inside its frames, where decoders don't look. If that matters to you, choose a low bitrate, so that uploads are encoded.
-
-## Keeping MP3s as they are
+To encode every MP3 as well:
 
 ```ts
-await prepareSong(source, dir, { preserveMp3: true });
+await prepareSong(source, dir, { forceReencode: true, bitrate: 192 });
 ```
 
-With this, `song.mp3` is an exact copy of an uploaded MP3, byte for byte. `bitrate` then only counts for what has to be encoded: other formats, and MP3s that are damaged or unusual.
-
-**Listeners can then download everything in the upload**, also its title, pictures and comments, so only use it for files you trust. To keep the sound of every MP3 but not the rest, use `bitrate: 320` instead, because MP3 doesn't go higher.
+**Listeners can download everything that is in a copied MP3**, also its title, pictures, comments and whatever else someone put in it. Use `forceReencode` if you take uploads from people you don't know, or want to limit how much listeners download. An encoded song has nothing in it but sound. MP3s with a low bitrate are then encoded too, which makes them larger but not better.
 
 ## Sample rate
 
@@ -79,27 +71,26 @@ Most apps should use 48000 and never think about it again. Use 44100 if the play
 - **Always write it out on the client.** `new AudioContext()` without it takes the rate of the device, so it can work on your computer and fail on someone else's.
 - **If they differ, the player refuses the song.** `Player.open`, `add` and `setPlaylist` reject, and the error names both rates. The map in the manifest only fits one rate, and at another the parts wouldn't join exactly.
 - **All songs in a player need the same rate.** To change it, prepare the songs again, at a new address.
-- **Uploads can have any rate.** An MP3 that keeps its sound keeps its own rate too, and the browser converts it. Listeners' devices can have any rate as well.
+- **Uploads can have any rate.** A copied MP3 keeps its own rate, and the browser converts it. Listeners' devices can have any rate as well.
 
 ## The manifest
 
-`manifest.bin` maps times in the song to places in `song.mp3`, one for every 5 seconds. It is packed, so it stays small: about 1.3 KB for 8 minutes. To read or write one yourself, in Node.js or in the browser:
+`manifest.json` maps times in the song to places in `song.mp3`, one for every 5 seconds:
+
+```json
+{"version":5,"sampleRate":48000,"fileRate":48000,"channels":2,"totalSamples":3233664,"chunkSamples":240000,"file":"song.mp3","sha256":"7ee4…","positions":"AIC5Bp…"}
+```
+
+Those places are packed into `positions`, as base64, so the manifest stays small: about 1.6 KB for 8 minutes. To read or write one yourself, in Node.js or in the browser:
 
 ```ts
 import { decodeManifest, encodeManifest } from '@suldashi/wgp/manifest';
 
-const manifest = decodeManifest(await readFile('songs/123/manifest.bin')); // or an ArrayBuffer from fetch
-await writeFile('songs/123/manifest.bin', encodeManifest({ ...manifest, file: 'https://cdn.example/123.mp3' }));
+const manifest = decodeManifest(await readFile('songs/123/manifest.json', 'utf8')); // or the text from fetch
+await writeFile('songs/123/manifest.json', encodeManifest({ ...manifest, file: 'https://cdn.example/123.mp3' }));
 ```
 
-It starts with text, so you can see what it is in any editor: a line with the size of the JSON in bytes, then the JSON and a newline.
-
-```
-213
-{"version":5,"sampleRate":48000,"fileRate":48000,"channels":2,"totalSamples":3233664,"chunkSamples":240000,"file":"song.mp3","sha256":"7ee4…","chunks":14}
-```
-
-The size says exactly where the JSON ends, so it can have newlines in it. The rest is a packed table with the chunks. Decoded, one looks like this:
+Decoded, it has `chunks` instead of `positions`, and one looks like this:
 
 ```js
 { time: 5, from: 96480, bytes: 108960, skip: 14353, samples: 261504 }
@@ -107,12 +98,21 @@ The size says exactly where the JSON ends, so it can have newlines in it. The re
 
 To play from 5 seconds on, the player downloads 108960 bytes from byte 96480, decodes them and leaves out the first 14353 samples.
 
-- **Every part starts early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
-- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first part, and at the end the player stops at `totalSamples`. If an MP3 that keeps its sound doesn't say how much its encoder added, that part stays, as in any other player.
-- **`sha256` is the hash of the whole MP3.** The player keeps a part on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
-- **`file` is relative to the manifest**, so you can move a song's folder anywhere. To keep the MP3 somewhere else, change it to a relative or absolute address, as above.
+**To keep manifests in a database**, store `encodeManifest(manifest)` in a text or JSON column, and send it as it is when the player asks for the manifest:
 
-[`src/manifest.ts`](../src/manifest.ts) describes every field, and how the table is packed.
+```ts
+const { manifest } = await prepareSong('song.flac', 'songs/123');
+await database.save(123, encodeManifest(manifest)); // your own
+```
+
+The player looks for `file` next to the address the manifest came from, so serve both from the same folder, or change `file` to the full address of the MP3.
+
+- **Every part starts early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
+- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first part, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, that part stays, as in any other player.
+- **`sha256` is the hash of the whole MP3.** The player keeps a part on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
+- **`file` is relative to the manifest**, so you can move a song's folder anywhere. To keep the MP3 somewhere else, change it to a relative or absolute address. It isn't packed, so any JSON tool will do.
+
+[`src/manifest.ts`](../src/manifest.ts) describes every field, and how the positions are packed.
 
 ## When preparing fails
 

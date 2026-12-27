@@ -9,46 +9,36 @@ const manifest: Manifest = {
     .map(([from, bytes, skip, samples], n) => ({ time: n * 5, from: from!, bytes: bytes!, skip: skip!, samples: samples! })),
 };
 
-test('a manifest comes back as it was, from any kind of bytes', () => {
-  const data = encodeManifest(manifest);
-  assert.deepEqual(decodeManifest(data), manifest);
-  assert.deepEqual(decodeManifest(data.buffer), manifest);
-  assert.deepEqual(decodeManifest(Buffer.concat([Buffer.from('xyz'), data]).subarray(3)), manifest);
-  assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, chunks: [] })).chunks, []);
+test('a manifest comes back as it was, also when something else laid out the JSON', () => {
+  const json = encodeManifest(manifest);
+  assert.deepEqual(decodeManifest(json), manifest);
+  assert.deepEqual(decodeManifest(JSON.stringify(JSON.parse(json), null, 2)), manifest);
+  // Some databases put the properties in another order.
+  assert.deepEqual(decodeManifest(JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(json)).reverse()))), manifest);
+  assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, totalSamples: 0, chunks: [] })).chunks, []);
 });
 
-test('it starts with the size of the JSON, and then the JSON', () => {
-  const data = encodeManifest(manifest), { chunks, ...rest } = manifest;
-  const start = data.indexOf(10) + 1, size = Number(new TextDecoder().decode(data.subarray(0, start - 1)));
-  // In bytes, which are more than letters here.
-  const json = new TextDecoder().decode(data.subarray(start, start + size));
-  assert.equal(size, json.length + 1);
-  assert.deepEqual(JSON.parse(json), { ...rest, chunks: chunks.length });
-  assert.equal(data[start + size], 10);
+test('it is JSON with everything but the chunks, and their positions in base64', () => {
+  const { chunks, ...rest } = manifest, { positions, ...others } = JSON.parse(encodeManifest({ ...manifest, chunks: [{ time: 0, from: 5, bytes: 300, skip: 0, samples: 16_384 }] }));
+  assert.deepEqual(others, rest);
+  assert.deepEqual([...Buffer.from(positions, 'base64')], [5, 172, 2, 0, 128, 128, 1]);
 });
 
-test('the JSON can have newlines in it', () => {
-  const names = ['a\nb.mp3', '\n', '\r\n12\n{}\n', '"},\n{"', '\0', '\u2028🎵\\n', ''];
-  for (const file of names) assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, file })), { ...manifest, file }, JSON.stringify(file));
-  const odd = { ...manifest, file: names[0]! }, data = encodeManifest(odd);
-  // As something other than wgp could write it.
-  const start = data.indexOf(10) + 1, end = start + parseInt(new TextDecoder().decode(data.subarray(0, start)));
-  const pretty = Buffer.from(JSON.stringify(JSON.parse(new TextDecoder().decode(data.subarray(start, end))), null, 2));
-  assert.deepEqual(decodeManifest(Buffer.concat([Buffer.from(`${pretty.length}\n`), pretty, data.subarray(end)])), odd);
-});
-
-test('the bytes are as documented', () => {
-  const data = encodeManifest({ ...manifest, chunks: [{ time: 0, from: 5, bytes: 300, skip: 0, samples: 16_384 }] });
-  assert.deepEqual([...data.subarray(data.lastIndexOf(10) + 1)], [5, 172, 2, 0, 128, 128, 1]);
+test('file names can have anything in them', () => {
+  for (const file of ['a\nb.mp3', '\n', '\r\n12\n{}\n', '"},\n{"', '\0', '\u2028🎵\\n', '']) {
+    assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, file })), { ...manifest, file }, JSON.stringify(file));
+  }
 });
 
 test('anything incomplete, damaged or from another version is refused', () => {
-  const data = encodeManifest(manifest);
-  for (let length = 0; length < data.length; length++) assert.throws(() => decodeManifest(data.subarray(0, length)), `${length} bytes`);
-  assert.throws(() => decodeManifest(Buffer.concat([data, Buffer.alloc(4)])), /damaged/);
-  assert.throws(() => decodeManifest(new TextEncoder().encode('<!doctype html>\n<p>Log in')), /damaged/);
-  for (const size of ['1', '9999999', '-5', '1e2', '']) assert.throws(() => decodeManifest(Buffer.concat([Buffer.from(size), data.subarray(data.indexOf(10))])), size);
-  assert.throws(() => decodeManifest(new TextEncoder().encode(JSON.stringify({ version: 4, chunks: [] }))), OtherVersion);
+  const json = encodeManifest(manifest), { positions, ...rest } = JSON.parse(json), table = Buffer.from(positions, 'base64');
+  for (let length = 0; length < json.length; length++) assert.throws(() => decodeManifest(json.slice(0, length)), `${length} letters`);
+  const changed = (positions: unknown) => () => decodeManifest(JSON.stringify({ ...rest, positions }));
+  for (let length = 0; length < table.length; length++) assert.throws(changed(table.subarray(0, length).toString('base64')), /damaged/, `${length} bytes`);
+  assert.throws(changed(Buffer.concat([table, Buffer.alloc(4)]).toString('base64')), /damaged/);
+  for (const wrong of ['%%%', undefined, 5]) assert.throws(changed(wrong), String(wrong));
+  assert.throws(() => decodeManifest('<!doctype html>\n<p>Log in'), SyntaxError);
+  assert.throws(() => decodeManifest(JSON.stringify({ version: 4, chunks: [] })), OtherVersion);
 });
 
 test('refuses to write what it couldn\'t read back', () => {

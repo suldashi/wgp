@@ -30,7 +30,7 @@ for (const RATE of [48000, 44100] as const) test(`an encoded song has every samp
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '2', '-i', raw, '-c:a', 'pcm_f32le', source]);
 
     const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, { waveform: true, sampleRate: RATE }), waveform = manifest.waveform!;
-    assert.deepEqual(decodeManifest(await readFile(join(dir, 'manifest.bin'))), manifest);
+    assert.deepEqual(decodeManifest(await readFile(join(dir, 'manifest.json'), 'utf8')), manifest);
     assert.deepEqual([manifest.sampleRate, manifest.fileRate, manifest.totalSamples, manifest.chunkSamples, reencoded], [RATE, RATE, total, RATE * 5, true]);
     assert.ok(Math.abs(reportedSeconds! - total / RATE) < .001);
     assert.deepEqual(manifest.chunks.map(chunk => chunk.time), [0, 5, 10, 15, 20]);
@@ -50,7 +50,7 @@ for (const RATE of [48000, 44100] as const) test(`an encoded song has every samp
     for (const point of [0, 1000, points - 3]) [-60.3, 60.3, 42.7, -30.2, 30.2, 21.4].forEach((expected, list) =>
       assert.ok(Math.abs(at(list, point) - expected) < 4, `list ${list}: ${at(list, point)}, not ${expected}`));
 
-    for (const [file, type] of [['manifest.bin', 'application/octet-stream'], ['waveform.bin', 'application/octet-stream'], ['song.mp3', 'audio/mpeg']] as const) {
+    for (const [file, type] of [['manifest.json', 'application/json; charset=utf-8'], ['waveform.bin', 'application/octet-stream'], ['song.mp3', 'audio/mpeg']] as const) {
       const found = (await openSongFile(dir, file))!, parts: Buffer[] = [];
       for await (const part of found.stream) parts.push(part);
       assert.equal(found.headers['content-type'], type);
@@ -148,7 +148,7 @@ test('the format and channels come from the file, not from its name, and the ori
     assert.deepEqual([manifest.channels, reencoded], [channels, format !== 'mp3'], format);
     assert.ok(Math.abs(manifest.totalSamples / RATE - 2) < .1, format);
     assert.deepEqual(await readFile(file), before);
-    assert.deepEqual(await left(song), ['manifest.bin', 'song.mp3', 'upload.wav']);
+    assert.deepEqual(await left(song), ['manifest.json', 'song.mp3', 'upload.wav']);
   }
 }));
 
@@ -207,7 +207,7 @@ test('only the files of a song can be opened', () => withSong(async dir => {
   const found = await openSongFile(song, 'song.mp3');
   assert.equal(found?.headers['content-length'], 1);
   found!.stream.destroy();
-  for (const file of ['', '.', '..', '../song.mp3', '..\\song.mp3', '/song.mp3', './song.mp3', '%2e%2e/song.mp3', 'song.mp3/', 'song.mp3\n', 'song.mp3\0', ' song.mp3', 'SONG.MP3', 'song.mp3.mp3', '0.mp3', 'original', 'preparing-x/song.mp3', 'manifest.bin']) {
+  for (const file of ['', '.', '..', '../song.mp3', '..\\song.mp3', '/song.mp3', './song.mp3', '%2e%2e/song.mp3', 'song.mp3/', 'song.mp3\n', 'song.mp3\0', ' song.mp3', 'SONG.MP3', 'song.mp3.mp3', '0.mp3', 'original', 'preparing-x/song.mp3', 'manifest.json']) {
     assert.equal(await openSongFile(song, file), null, JSON.stringify(file));
   }
 }));

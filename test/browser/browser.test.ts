@@ -83,7 +83,7 @@ describe('in real browsers', { concurrency: true }, () => {
       page.on('pageerror', error => errors.push(error));
       try {
         await page.goto(address);
-        await page.evaluate(songs => (globalThis as unknown as { checks: Checks }).checks.open([0, 1].map(n => `/song/${songs}${n}/manifest.bin`)), songs);
+        await page.evaluate(songs => (globalThis as unknown as { checks: Checks }).checks.open([0, 1].map(n => `/song/${songs}${n}/manifest.json`)), songs);
         await page.click('button'); // Browsers only allow sound after a click.
         const result = await page.evaluate(check => (globalThis as unknown as { checks: Record<string, () => unknown> }).checks[check]!(), check as string);
         assert.deepEqual(errors, []);

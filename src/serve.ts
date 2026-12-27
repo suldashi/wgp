@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
-const TYPES: Record<string, string> = { bin: 'application/octet-stream', mp3: 'audio/mpeg' };
+const TYPES: Record<string, string> = { json: 'application/json; charset=utf-8', bin: 'application/octet-stream', mp3: 'audio/mpeg' };
 
 /**
  * Finds a file the player asked for in a song's folder. Null if there is no such file, or if it isn't the player's to have.
@@ -12,7 +12,7 @@ const TYPES: Record<string, string> = { bin: 'application/octet-stream', mp3: 'a
  * Send its `status` too, and give it the request's Range header, because the player asks for the MP3 in parts.
  */
 export async function openSongFile(dir: string, file: string, range?: string): Promise<{ status: number; headers: Record<string, string | number>; stream: Readable } | null> {
-  if (!/^(manifest\.bin|waveform\.bin|song\.mp3)$/.test(file)) return null;
+  if (!/^(manifest\.json|waveform\.bin|song\.mp3)$/.test(file)) return null;
   const path = join(dir, file), info = await stat(path).catch(() => null);
   if (!info) return null;
   const headers = {
