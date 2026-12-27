@@ -1,7 +1,8 @@
 # Using the player
 
-The browser side of WGP. Start with the [README](../README.md) for a first page that plays.
+The browser side of wgp. Start with the [README](../README.md) for a first page that plays.
 
+- [At a glance](#at-a-glance)
 - [Playlists](#playlists)
 - [Scrubbing and winding](#scrubbing-and-winding)
 - [The AudioContext](#the-audiocontext)
@@ -9,6 +10,27 @@ The browser side of WGP. Start with the [README](../README.md) for a first page 
 - [Memory and disk](#memory-and-disk)
 - [Your own fetch](#your-own-fetch)
 - [Visualisations and effects](#visualisations-and-effects)
+
+## At a glance
+
+Times are in milliseconds, within the current song.
+
+| | |
+|---|---|
+| `Player.open(context, songs, options)` | Opens one manifest address, or a list of them. |
+| `play()`, `pause()` | |
+| `seek(ms)` | Goes there, and keeps playing if it was playing. |
+| `scrub(ms)` | Goes there and plays a sliver of sound, for dragging. |
+| `endScrub()` | You let go: keeps playing if it was playing. |
+| `wind(rate)` | Fast forward with `4`, reverse with `-4`, and `0` to let go. |
+| `next()`, `previous()`, `select(n)` | Goes to another song. |
+| `add(songs)`, `remove(n)`, `move(from, to)`, `setPlaylist(songs)` | Changes the playlist, also while it plays. |
+| `position`, `duration`, `state` | |
+| `track`, `tracks`, `manifest` | The place of the current song, all manifests, and the current one. |
+| `output` | The `GainNode` all sound goes through. |
+| `on(event, callback)` | Listens for `state`, `track`, `playlist` or `error`. Returns a function that stops it. |
+| `close()` | Stops for good. The `AudioContext` stays open. |
+| `Player.clearDisk()` | Removes all songs kept on this device, for example when someone logs out. |
 
 ## Playlists
 
@@ -188,8 +210,6 @@ await Player.open(context, songs, {
 - **Check the address before you add a secret.** The chunks are downloaded from next to the manifest. If your server redirects the manifest to another one, such as a CDN, or the manifest names files elsewhere, the player asks for the chunks there, with whatever your `fetch` adds. If your songs are on another server than the page, compare with that server's origin instead.
 - **Pass the `options` on**, because the player uses them to cancel downloads.
 - **It is called again for every retry**, so it can use a new token each time. If it throws, that counts as a bad connection: the player waits and tries again.
-
-If it returns a response you made yourself, use absolute addresses for the manifests.
 
 ## Visualisations and effects
 
