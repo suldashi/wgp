@@ -4,6 +4,8 @@
 
 A browser normally decodes a whole song before the Web Audio API can play it, which takes about 190 MB of memory for 8 minutes of stereo. wgp cuts songs into short chunks on your server and plays them as one unbroken sound, with about 16 MB decoded at a time.
 
+**[Try it in your browser](https://suldashi.github.io/wgp/)**
+
 ## Who is this for?
 
 For projects that need a performant gapless player and need a higher degree of control over the experience:
@@ -55,7 +57,7 @@ Run `npm install` in this folder first.
 
 ### [Static page](examples/static/)
 
-Four songs with a waveform, and no server code. Serve the folder with Python:
+Four songs with a waveform, and no server code. [See it running](https://suldashi.github.io/wgp/), or serve the folder yourself with Python:
 
 ```sh
 python3 -m http.server 8000 -d examples/static
