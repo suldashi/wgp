@@ -176,7 +176,8 @@
     const toggle = () => active() ? player.pause() : play();
     $('play').onclick = toggle;
     $('next').onclick = () => player.next();
-    $('previous').onclick = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
+    const previous = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
+    $('previous').onclick = previous;
     $('join').onclick = () => {
       // Exactly to the next line in the waveform. After the last one, to the next song, and from the last song to the first.
       const { chunkSamples, chunks } = player.manifest, length = chunkSamples / RATE * 1000;
@@ -213,6 +214,37 @@
       $('clear').parentElement.textContent = 'The songs are gone from your browser. Reload the page to listen again.';
       for (const control of document.querySelectorAll('main button, main input')) control.disabled = true;
     };
+
+    // --- Lock screen and car
+
+    if ('mediaSession' in navigator) {
+      const { mediaSession } = navigator;
+      const showSong = () => {
+        const { title } = songs[player.track];
+        mediaSession.metadata = new MediaMetadata({ title, artist: 'Kevin MacLeod', album: 'wgp example' });
+        showPosition();
+      };
+      const showPosition = () => {
+        const { duration, position } = player;
+        mediaSession.playbackState = active() ? 'playing' : 'paused';
+        mediaSession.setPositionState?.({ duration: duration / 1000, position: Math.min(position, duration) / 1000 });
+      };
+      // An iPhone handles play and pause by itself, by stopping and resuming the AudioContext, which the player follows.
+      const actions = {
+        nexttrack: () => player.next(),
+        previoustrack: previous,
+        seekto: ({ seekTime }) => player.seek(seekTime * 1000),
+      };
+      for (const [action, act] of Object.entries(actions)) {
+        // Browsers refuse actions they don't know.
+        try { mediaSession.setActionHandler(action, details => { act(details); showPosition(); }); } catch {}
+      }
+      player.on('track', showSong);
+      player.on('state', showPosition);
+      const timer = setInterval(showPosition, 1000); // for moving while it plays, which isn't another state
+      $('clear').addEventListener('click', () => { clearInterval(timer); mediaSession.metadata = null; mediaSession.playbackState = 'none'; });
+      showSong();
+    }
 
     // --- What you see
 
