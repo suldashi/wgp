@@ -28,6 +28,19 @@ For projects that need a performant gapless player and need a higher degree of c
 > [!NOTE]
 > wgp requires a processing step on the server for all audio. This is included in the project. The server needs Node.js 22.18 or newer, and [ffmpeg](https://ffmpeg.org) with libmp3lame and ffprobe (not included) on its `PATH`.
 
+## Why not HLS or `<audio>`?
+
+If people only need to listen, use those. An `<audio>` element also plays a long song without decoding it whole, and HLS adapts to the connection, can stream live and has a large ecosystem. Neither needs wgp.
+
+They play through the browser's media player, which decides when each sound starts. wgp decodes the chunks itself and places them on the Web Audio clock, to the exact sample. Choose it when you need:
+
+- a steady position, to match sound with notes, markers or a game
+- songs that join without a gap
+- sound while scrubbing, and in reverse
+- the sound itself, as part of your own Web Audio setup
+
+In return, you prepare every song first, and there is one quality for every connection.
+
 ## Quick start
 
 **1. Install it** in your own project:
