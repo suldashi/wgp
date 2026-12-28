@@ -1,6 +1,6 @@
 {
   "name": "@suldashi/wgp",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Gapless playback of long songs in the browser with the Web Audio API. Plays MP3s a few seconds at a time, without decoding them whole.",
   "keywords": [
     "gapless",
