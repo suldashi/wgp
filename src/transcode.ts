@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { encodeManifest, type Manifest } from './manifest.ts';
+import { encodeManifest, type Manifest, type PackedManifest } from './manifest.ts';
 import { BITRATES, CHUNK, DECODER_DELAY, findFrames, FRAME, type Frames, mapSong } from './mp3.ts';
 
 /** Sound to add before and after a song when it is encoded, in seconds. Compression is least accurate where a sound starts or stops at once. */
@@ -193,6 +193,8 @@ async function check(path: string, { channels }: Frames, rate: number, skip: num
   }
 }
 
+export type { PackedManifest };
+
 export type PrepareOptions = {
   /** In kbit/s, 192 by default. For whatever is encoded. An MP3 normally isn't. */
   bitrate?: number;
@@ -209,19 +211,28 @@ export type PrepareOptions = {
   signal?: AbortSignal;
 };
 
+export type Prepared = {
+  /** For the player, which can't play the song without it. Isn't written anywhere: keep it as JSON, in a database or a file. */
+  manifest: PackedManifest;
+  /** Of the finished MP3, which is `song.mp3` in the folder you gave. */
+  path: string;
+  /** False if the source was an MP3 that was copied. */
+  reencoded: boolean;
+  /** How long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate. */
+  reportedSeconds: number | undefined;
+};
+
 /**
- * Makes `song.mp3` and `manifest.json` in `dir`, which has to exist. An MP3 is copied as it is, and anything else is encoded. `forceReencode` encodes MP3s too.
- * `source` is only read. The manifest is written last, so if it's there, so is everything else. If it fails, it leaves nothing behind.
- * `reencoded` is false if the source was an MP3 that was copied.
- * `reportedSeconds` is how long the file says it is. If the song came out much shorter, the file may be damaged, but for some files it is only an estimate.
+ * Makes `song.mp3` in `dir`, which has to exist, and returns the manifest that goes with it. An MP3 is copied as it is, and anything else is encoded.
+ * `forceReencode` encodes MP3s too. `source` is only read. `song.mp3` appears last, once it is whole. If it fails, it leaves nothing behind.
  */
 export async function prepareSong(
   source: string, dir: string, { bitrate = 192, forceReencode = false, sampleRate = 48000, waveform = false, signal }: PrepareOptions = {},
-): Promise<{ manifest: Manifest; reencoded: boolean; reportedSeconds: number | undefined }> {
+): Promise<Prepared> {
   if (!RATES.includes(sampleRate)) throw new Error(`The sample rate has to be ${RATES.join(' or ')}, not ${sampleRate}.`);
   if (!bitrate || !BITRATES.includes(bitrate)) throw new Error(`The bitrate has to be one of ${BITRATES.slice(1).join(', ')}, not ${bitrate}.`);
   // Also keeps an original with one of these names from being replaced, and browsers keep files for good.
-  for (const name of ['song.mp3', 'waveform.bin', 'manifest.json']) {
+  for (const name of ['song.mp3', 'waveform.bin']) {
     if (await access(join(dir, name)).then(() => true, () => false)) throw new Error(`${dir} already has a ${name}. Every song needs a folder of its own, and the original another name.`);
   }
   const { format, channels, seconds: reportedSeconds } = await probe(source, signal);
@@ -264,11 +275,10 @@ export async function prepareSong(
     const { manifest, wave, problem } = made!;
     if (!manifest) throw new Error(`ffmpeg made an MP3 that doesn't play. ${problem}`);
 
-    await writeFile(join(work, 'manifest.json'), encodeManifest(manifest));
     if (wave) await writeFile(join(work, 'waveform.bin'), wave.data);
-    // Moved once they are whole, so a full disk or a crash can't leave half a song with a manifest.
-    for (const name of ['song.mp3', ...wave ? ['waveform.bin'] : [], 'manifest.json']) await rename(join(work, name), join(dir, name));
-    return { manifest, reencoded, reportedSeconds };
+    // Moved once they are whole, so a full disk or a crash can't leave half a song.
+    for (const name of [...wave ? ['waveform.bin'] : [], 'song.mp3']) await rename(join(work, name), join(dir, name));
+    return { manifest: encodeManifest(manifest), path: join(dir, 'song.mp3'), reencoded, reportedSeconds };
   } finally {
     await rm(work, { recursive: true, force: true });
   }

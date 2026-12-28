@@ -206,7 +206,7 @@ test('a disk that stops answering doesn\'t hold up playing', async () => {
 
 test('the same MP3 has other keys at another sample rate, and the same at another address', async () => {
   const [{ manifest }] = songs(2) as [Song], keys = async (url: string, sampleRate: number) => {
-    const own = (async () => new Response(encodeManifest({ ...manifest, sha256: 'abc', sampleRate, chunkSamples: sampleRate * 5, totalSamples: sampleRate * 10 }))) as typeof fetch;
+    const own = (async () => Response.json(encodeManifest({ ...manifest, sha256: 'abc', sampleRate, chunkSamples: sampleRate * 5, totalSamples: sampleRate * 10 }))) as typeof fetch;
     return (await loadSongs([url], own))[0]!.pieces.map(piece => piece.key);
   };
   assert.deepEqual(await keys('http://x/manifest.json', 48000), ['abc:48000:0', 'abc:48000:5']);

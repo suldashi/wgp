@@ -1,11 +1,7 @@
 /** A manifest this code can't read, because it was made by another version of it. */
 export class OtherVersion extends Error {
 }
-/**
- * Writes a manifest as JSON, for `manifest.json`. Instead of `chunks` it has `positions`: base64 of a packed table with, for each chunk,
- * how far `from` is after the one before, `bytes`, `skip` and `samples`.
- * Numbers take 7 bits per byte, the lowest first, and all their bytes except the last have the highest bit set. `time` isn't stored, because it follows from the place.
- */
+/** Packs the chunks of a manifest, for storing or sending it. */
 export function encodeManifest({ chunks, ...rest }) {
     let table = '', before = 0;
     for (const { from, bytes, skip, samples } of chunks) {
@@ -19,11 +15,11 @@ export function encodeManifest({ chunks, ...rest }) {
         }
         before = from;
     }
-    return JSON.stringify({ ...rest, positions: btoa(table) });
+    return { ...rest, positions: btoa(table) };
 }
-/** Reads what `encodeManifest` made. Throws `OtherVersion` if that was another version, and any other error if it is damaged. */
-export function decodeManifest(json) {
-    const { positions, ...rest } = JSON.parse(json);
+/** Unpacks what `encodeManifest` or `prepareSong` made, or the JSON of that. Throws `OtherVersion` if that was another version, and any other error if it is damaged. */
+export function decodeManifest(packed) {
+    const { positions, ...rest } = typeof packed === 'string' ? JSON.parse(packed) : packed;
     if (rest.version !== 5)
         throw new OtherVersion(`This version of wgp can't read version ${rest.version} of the manifest. The song has to be prepared again.`);
     const table = atob(positions), chunks = [], damaged = () => new Error('The positions in the manifest are damaged.');

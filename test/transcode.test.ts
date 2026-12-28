@@ -4,14 +4,15 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { decodeManifest, type Manifest } from '../src/manifest.ts';
+import { decodeManifest, type PackedManifest } from '../src/manifest.ts';
 import { openSongFile } from '../src/serve.ts';
 import { prepareSong, UnreadableAudio } from '../src/transcode.ts';
 
 const RATE = 48000;
 
 /** The song as the player gets it: `song.mp3` decoded, without the padding that the manifest says it has. */
-function heard(dir: string, { chunks, totalSamples, channels }: Manifest) {
+function heard(dir: string, manifest: PackedManifest) {
+  const { chunks, totalSamples, channels } = decodeManifest(manifest);
   const pcm = execFileSync('ffmpeg', ['-v', 'error', '-flags2', '+skip_manual', '-i', join(dir, 'song.mp3'), '-f', 'f32le', '-'], { maxBuffer: 1e9 });
   return new Float32Array(new Uint8Array(pcm).buffer).subarray(chunks[0]!.skip * channels, (chunks[0]!.skip + totalSamples) * channels);
 }
@@ -29,11 +30,13 @@ for (const RATE of [48000, 44100] as const) test(`an encoded song has every samp
     await writeFile(raw, song);
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'f32le', '-ar', `${RATE}`, '-ac', '2', '-i', raw, '-c:a', 'pcm_f32le', source]);
 
-    const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, { waveform: true, sampleRate: RATE }), waveform = manifest.waveform!;
-    assert.deepEqual(decodeManifest(await readFile(join(dir, 'manifest.json'), 'utf8')), manifest);
+    const { manifest, path, reencoded, reportedSeconds } = await prepareSong(source, dir, { waveform: true, sampleRate: RATE }), waveform = manifest.waveform!;
+    assert.equal(path, join(dir, 'song.mp3'));
+    assert.deepEqual(await left(dir), ['song.mp3', 'song.raw', 'song.wav', 'waveform.bin'], 'the manifest is only returned');
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
     assert.deepEqual([manifest.sampleRate, manifest.fileRate, manifest.totalSamples, manifest.chunkSamples, reencoded], [RATE, RATE, total, RATE * 5, true]);
     assert.ok(Math.abs(reportedSeconds! - total / RATE) < .001);
-    assert.deepEqual(manifest.chunks.map(chunk => chunk.time), [0, 5, 10, 15, 20]);
+    assert.deepEqual(decodeManifest(manifest).chunks.map(chunk => chunk.time), [0, 5, 10, 15, 20]);
 
     // Once made as loud: at 192 kbit/s the encoder turns everything down by 3%. One sample off gives 0.03, and an edge that is cut off about as much.
     const sound = heard(dir, manifest);
@@ -148,7 +151,7 @@ test('the format and channels come from the file, not from its name, and the ori
     assert.deepEqual([manifest.channels, reencoded], [channels, format !== 'mp3'], format);
     assert.ok(Math.abs(manifest.totalSamples / RATE - 2) < .1, format);
     assert.deepEqual(await readFile(file), before);
-    assert.deepEqual(await left(song), ['manifest.json', 'song.mp3', 'upload.wav']);
+    assert.deepEqual(await left(song), ['song.mp3', 'upload.wav']);
   }
 }));
 
@@ -189,7 +192,7 @@ test('a song of a few samples, one with many channels, and a name with a colon',
   const folder = () => mkdtemp(join(dir, 'song-'));
   for (const samples of [1, 2, 77]) {
     const song = await folder(), { manifest } = await prepareSong(make(`${samples}.wav`, '-af', `aresample=48000,atrim=end_sample=${samples}`), song, { waveform: true });
-    assert.deepEqual([manifest.totalSamples, manifest.chunks.length], [samples, 1]);
+    assert.deepEqual([manifest.totalSamples, decodeManifest(manifest).chunks.length], [samples, 1]);
     assert.equal(heard(song, manifest).length, samples);
   }
   assert.equal((await prepareSong(make('six.wav', '-t', '1', '-ac', '6'), await folder())).manifest.channels, 2);
@@ -223,5 +226,5 @@ for (const [what, when] of [['reads the song', '*song.wav*'], ['writes the MP3',
 test('a signal that has already gone off, and one that never does', () => withSong(async (dir, source) => {
   await assert.rejects(prepareSong(source, dir, { signal: AbortSignal.abort(new Error('changed my mind')) }), /changed my mind/);
   assert.deepEqual(await readdir(dir), ['song.wav']);
-  assert.equal((await prepareSong(source, dir, { signal: new AbortController().signal })).manifest.chunks.length, 6);
+  assert.equal(decodeManifest((await prepareSong(source, dir, { signal: new AbortController().signal })).manifest).chunks.length, 6);
 }));

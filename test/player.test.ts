@@ -125,7 +125,7 @@ beforeEach(() => {
     const key = held.has(name) ? name : `${song}/${name}`;
     if (held.has(key)) await new Promise<void>(resolve => held.set(key, resolve));
     return { ok: !broken.has(name) && !absent.has(name), status: absent.has(name) ? 404 : broken.has(name) ? 500 : range ? 206 : 200, headers: new Headers(retryAfter ? { 'retry-after': retryAfter } : {}), url: url.href, arrayBuffer: async () => name.endsWith('.json')
-      ? new TextEncoder().encode(encodeManifest({ ...song === 'b' ? short : song === 'tiny' ? tiny : song === 'long' ? long : manifest, sampleRate: rate })).buffer
+      ? new TextEncoder().encode(JSON.stringify(encodeManifest({ ...song === 'b' ? short : song === 'tiny' ? tiny : song === 'long' ? long : manifest, sampleRate: rate }))).buffer
       : { song, chunk: parseInt(name), byteLength: cut.has(name) ? 600 : 1000, slice() { return this; } } };
   });
 });
@@ -1423,7 +1423,7 @@ test('finds the MP3 next to the manifest, or wherever it says it is', async () =
     ] as const) {
       const asked: string[] = [];
       // Responses made by the app, which have no address.
-      const own = async (url: unknown) => { asked.push(String(url)); return new Response(encodeManifest({ ...manifest, file })); };
+      const own = async (url: unknown) => { asked.push(String(url)); return Response.json(encodeManifest({ ...manifest, file })); };
       const player = await Player.open(new FakeContext({ sampleRate: RATE }) as unknown as AudioContext, address, { diskMB: 0, fetch: own as typeof fetch });
       await pass(100);
       player.close();
@@ -1447,7 +1447,7 @@ for (const [browser, click, late] of [['Chromium', 4105, 0], ['WebKit', 3576, 52
     return { song: 'mp3', chunk: new Uint8Array(data)[0], sampleRate: RATE, length: 6500 };
   } });
   const player = await Player.open(context, 'http://x/manifest.json', { diskMB: 0, fetch: (async (url: URL | string, init?: RequestInit) => {
-    if (String(url).endsWith('.json')) return new Response(encodeManifest(song));
+    if (String(url).endsWith('.json')) return Response.json(encodeManifest(song));
     const range = new Headers(init?.headers).get('range')!, from = Number(/\d+/.exec(range)![0]);
     parts.push([String(url), range]);
     return new Response(new Uint8Array(15).fill((from - 50) / 10), { status: 206 });

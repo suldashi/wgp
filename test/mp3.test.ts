@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
+import { decodeManifest } from '../src/manifest.ts';
 import { BITRATES } from '../src/mp3.ts';
 import { openSongFile } from '../src/serve.ts';
 import { type PrepareOptions, prepareSong } from '../src/transcode.ts';
@@ -36,7 +37,7 @@ async function prepare(data: Buffer, options: PrepareOptions = {}) {
   assert.deepEqual(await readFile(original), data, 'the original stays as it is');
   const song = await readFile(join(folder, 'song.mp3'));
   assert.equal(made.manifest.sha256, createHash('sha256').update(song).digest('hex'));
-  return { ...made, folder, song };
+  return { ...made, manifest: decodeManifest(made.manifest), folder, song };
 }
 
 /** Decodes the bytes of every chunk on their own, and compares them with that part of the whole song. Only if the MP3 is at the player's rate. */

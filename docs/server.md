@@ -8,13 +8,14 @@ The server side of wgp. It runs in Node.js and needs [ffmpeg](https://ffmpeg.org
 - [The manifest](#the-manifest)
 - [When preparing fails](#when-preparing-fails)
 - [Serving the files](#serving-the-files)
+- [A database and a CDN](#a-database-and-a-cdn)
 
 ## Preparing a song
 
 ```ts
 import { prepareSong } from '@suldashi/wgp/transcode';
 
-const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, options);
+const { manifest, path, reencoded, reportedSeconds } = await prepareSong(source, dir, options);
 ```
 
 | Argument | |
@@ -30,13 +31,18 @@ const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, 
 | `waveform` | `false` | Also writes `waveform.bin`, for apps that draw the song. [`src/manifest.ts`](../src/manifest.ts) describes what is in it. |
 | `signal` | | An `AbortSignal` that stops the work, for example after a time limit. |
 
-The folder then also holds `song.mp3`, which is the whole song, and `manifest.json`, which the player needs to find its way in it.
+| Result | |
+|---|---|
+| `manifest` | What the player needs to find its way in the MP3, as a plain object. It isn't written anywhere, so [keep it](#the-manifest), in your database or in a file. |
+| `path` | Where the MP3 is: `song.mp3` in `dir`. It is the whole song. |
+| `reencoded` | `false` if the source was an MP3 that was copied. |
+| `reportedSeconds` | How long the original says it is, if it does. See [When preparing fails](#when-preparing-fails). |
 
 It takes MP3, WAV, FLAC, Ogg, AAC, M4A and MP4. ffprobe works out the format and channels from the file itself, so an upload's name doesn't matter. Anything else is refused, also a playlist that would make ffmpeg open other files. A mono song stays mono, and more than two channels are mixed down to stereo.
 
 `song.mp3` is always decoded once from start to end before it is accepted.
 
-**Keep the original**, because you need it to prepare the song again. It can be in the same folder, under any name but `song.mp3`. If the folder already has a `song.mp3`, `waveform.bin` or `manifest.json`, `prepareSong` refuses to replace it.
+**Keep the original**, because you need it to prepare the song again. It can be in the same folder, under any name but `song.mp3`. If the folder already has a `song.mp3` or `waveform.bin`, `prepareSong` refuses to replace it.
 
 ## MP3s and encoding
 
@@ -75,48 +81,58 @@ Most apps should use 48000 and never think about it again. Use 44100 if the play
 
 ## The manifest
 
-`manifest.json` describes the song, and maps times in it to places in `song.mp3`, one for every 5 seconds. The MP3 itself isn't divided: the map only says which bytes to ask for.
+The manifest describes the song, and maps times in it to places in `song.mp3`, one for every 5 seconds. The MP3 itself isn't divided: the map only says which bytes to ask for. As JSON it looks like this:
 
 ```json
 {"version":5,"sampleRate":48000,"fileRate":48000,"channels":2,"totalSamples":3233664,"chunkSamples":240000,"file":"song.mp3","sha256":"7ee4…","positions":"AIC5Bp…"}
 ```
 
-Those places are packed into `positions`, as base64, so the manifest stays small: about 1.6 KB for 8 minutes. To read or write one yourself, in Node.js or in the browser:
+Keep it wherever you like, as JSON, and send it when the player asks for it. In a database, use a JSON or text column:
+
+```ts
+const { manifest } = await prepareSong('song.flac', 'songs/123');
+await database.save(123, manifest); // your own. For a text column, JSON.stringify(manifest)
+```
+
+In TypeScript its type is `PackedManifest`, for typing that column or your own functions:
+
+```ts
+import type { PackedManifest } from '@suldashi/wgp/manifest'; // also in /transcode
+```
+
+Or write it next to the MP3, and serve the folder:
+
+```ts
+await writeFile('songs/123/manifest.json', JSON.stringify(manifest));
+```
+
+**The player looks for `file` relative to the address the manifest came from.** With `song.mp3`, the MP3 of `/songs/123/manifest` has to be at `/songs/123/song.mp3`. If it is anywhere else, change `file`, as in [A database and a CDN](#a-database-and-a-cdn).
+
+The song's length in seconds is `manifest.totalSamples / manifest.sampleRate`. The places in the MP3 are packed into `positions`, as base64, so it all stays small: about 1.6 KB for 8 minutes. You normally never need to look inside. If you do, in Node.js or in the browser:
 
 ```ts
 import { decodeManifest, encodeManifest } from '@suldashi/wgp/manifest';
 
-const manifest = decodeManifest(await readFile('songs/123/manifest.json', 'utf8')); // or the text from fetch
-await writeFile('songs/123/manifest.json', encodeManifest({ ...manifest, file: 'https://cdn.example/123.mp3' }));
+const { chunks } = decodeManifest(manifest); // the object, or its JSON as text
 ```
 
-Decoded, it has `chunks` instead of `positions`, and one looks like this:
+One of the `chunks` looks like this:
 
 ```js
 { time: 5, from: 96480, bytes: 108960, skip: 14353, samples: 261504 }
 ```
 
-To play from 5 seconds on, the player downloads 108960 bytes from byte 96480, decodes them and leaves out the first 14353 samples.
-
-**To keep manifests in a database**, store `encodeManifest(manifest)` in a text or JSON column, and send it as it is when the player asks for the manifest:
-
-```ts
-const { manifest } = await prepareSong('song.flac', 'songs/123');
-await database.save(123, encodeManifest(manifest)); // your own
-```
-
-The player looks for `file` next to the address the manifest came from, so serve both from the same folder, or change `file` to the full address of the MP3.
+To play from 5 seconds on, the player downloads 108960 bytes from byte 96480, decodes them and leaves out the first 14353 samples. `encodeManifest` packs a manifest with `chunks` again.
 
 - **The bytes for every 5 seconds start early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
 - **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first chunk, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, the padding stays, as in any other player.
 - **`sha256` is the hash of the whole MP3.** The player keeps a chunk on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
-- **`file` is relative to the manifest**, so you can move a song's folder anywhere. To keep the MP3 somewhere else, change it to a relative or absolute address. It isn't packed, so any JSON tool will do.
 
 [`src/manifest.ts`](../src/manifest.ts) describes every field, and how the positions are packed.
 
 ## When preparing fails
 
-If `prepareSong` rejects, it leaves nothing behind in the folder, and the original is still there.
+If `prepareSong` rejects, it leaves nothing behind in the folder, and the original is still there. If it succeeds but you can't save the manifest, remove `song.mp3` yourself, because it is of no use without it.
 
 - **`UnreadableAudio`** means the file isn't audio that wgp accepts, or can't be read, so tell the person who uploaded it.
 - **Any other error** isn't about the file: the disk is full, or ffmpeg or ffprobe is missing or was stopped.
@@ -135,9 +151,9 @@ import { openSongFile } from '@suldashi/wgp/serve';
 const found = await openSongFile(dir, file, request.headers.range); // null if there is no such file
 ```
 
-It gives the `status` and `headers` to send and a `stream` with the contents, and works with any web server. It only opens the files that belong to a song, so an original kept in the same folder stays private.
+It gives the `status` and `headers` to send and a `stream` with the contents, and works with any web server. It only opens `song.mp3`, `waveform.bin` and a `manifest.json` you put there, so an original kept in the same folder stays private.
 
-- **Any server has to support the `Range` header**, because the player asks for `song.mp3` a few seconds at a time. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why. If songs are on another origin than the page, allow the `Range` header with CORS too, for older browsers.
+- **Any server has to support the `Range` header**, because the player asks for `song.mp3` a few seconds at a time. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why. If they are on another origin than the page, they need [CORS](#a-database-and-a-cdn) too.
 - **Check who may hear the song** before you call it. That is up to your app.
 - **Send the stream with `pipeline`** from `node:stream`, not `pipe`. The player often cancels downloads, and `pipe` would leave the file open each time.
 - **Never change a song at the same address.** Browsers are told to keep the files for good. If you prepare a song again, put it at a new address.
@@ -146,14 +162,15 @@ It gives the `status` and `headers` to send and a `stream` with the contents, an
 Together, with nothing but Node.js:
 
 ```ts
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { openSongFile } from '@suldashi/wgp/serve';
 import { prepareSong } from '@suldashi/wgp/transcode';
 
 await mkdir('songs/123', { recursive: true });
-await prepareSong('song.flac', 'songs/123');
+const { manifest } = await prepareSong('song.flac', 'songs/123');
+await writeFile('songs/123/manifest.json', JSON.stringify(manifest));
 
 createServer(async (request, response) => {
   const [, id, name] = /^\/songs\/(\d+)\/([^/]+)$/.exec(request.url) ?? [];
@@ -165,3 +182,37 @@ createServer(async (request, response) => {
 ```
 
 The [example server](../examples/server/server.ts) also takes uploads.
+
+## A database and a CDN
+
+The manifest and the MP3 don't have to be in the same place. For example, your server can keep the manifest in its database, while a bucket or CDN serves the MP3.
+
+After preparing the song, upload the MP3 and put its address in `file`. `database` and `cdn` stand for your own:
+
+```ts
+const { manifest, path } = await prepareSong('song.flac', 'songs/123');
+manifest.file = await cdn.upload(path); // for example https://cdn.example/123.mp3
+await database.save(123, manifest);
+```
+
+Then send the manifest from any address you like:
+
+```ts
+createServer(async (request, response) => {
+  const id = /^\/api\/songs\/(\d+)$/.exec(request.url)?.[1], manifest = id && await database.load(id);
+  if (!manifest) return response.writeHead(404).end();
+  response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' }).end(JSON.stringify(manifest));
+}).listen(3000);
+```
+
+The player only needs that address, and finds the MP3 by itself:
+
+```ts
+const player = await Player.open(context, '/api/songs/123');
+```
+
+- **The CDN has to support `Range` and CORS.** On another origin than the page, it has to send `Access-Control-Allow-Origin` with the page's origin, or `*`. Older browsers also need `Access-Control-Allow-Headers: Range`. If it doesn't, the player keeps `buffering`, and the console says why.
+- **You can move the MP3 later.** Change `file` in the manifest you keep. Listeners who have the song on their device don't download it again, because the player knows it by its hash and not by its address.
+- **Let browsers ask for the manifest again**, as `no-cache` does here, or they may go on using the old address. `openSongFile` tells them to keep `manifest.json` for good, so with that, a changed manifest needs a new address.
+- **For private songs with signed addresses**, keep the manifest as it is and fill in `file` when you send it: `{ ...manifest, file: signedAddress }`. The player asks for the manifest once and uses that address until it is closed, so it has to stay valid for as long as someone may listen.
+- **The waveform is yours to serve.** The player doesn't use it. If you asked for one, `waveform.bin` is next to the MP3, and `manifest.waveform.file` is only its name.

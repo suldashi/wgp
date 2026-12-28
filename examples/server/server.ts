@@ -35,7 +35,9 @@ async function addSong(upload: IncomingMessage, title: string): Promise<Song> {
   await mkdir(dir);
   try {
     await pipeline(upload, createWriteStream(original));
-    await prepareSong(original, dir, { bitrate: BITRATE, forceReencode: FORCE_REENCODE, signal: AbortSignal.timeout(5 * 60_000) });
+    const { manifest } = await prepareSong(original, dir, { bitrate: BITRATE, forceReencode: FORCE_REENCODE, signal: AbortSignal.timeout(5 * 60_000) });
+    // An app with a database would keep it there.
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
     const song = { id, title, added: Date.now() };
     await writeFile(join(dir, 'song.json'), JSON.stringify(song));
     return song;

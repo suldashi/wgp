@@ -23,7 +23,7 @@ npm run convert -- "/path/to/original.mp3"   # one song per folder, and not call
 
 | Path | Runs in | Job |
 |---|---|---|
-| `src/transcode.ts` | Node.js | `prepareSong`: song in, MP3 and manifest out |
+| `src/transcode.ts` | Node.js | `prepareSong`: song in, MP3 written and manifest returned |
 | `src/mp3.ts` | Node.js | Finds the frames of an MP3, and maps times to them |
 | `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, or a part of it |
 | `src/manifest.ts` | both | The manifest (version 5): its type, and `encodeManifest` and `decodeManifest`. All that the two sides share |
@@ -69,7 +69,7 @@ Breaking one of these causes bugs that are hard to notice.
 
 **Preparing**
 - Don't trust ffmpeg's exit code alone. There is none when it is killed, and with a full disk it is 0 without `-xerror`.
-- Write the manifest last. If it exists, the song is complete.
+- Move `song.mp3` into its place last. If it exists, it is complete.
 - Never change the original.
 - Only accept the containers in `FORMATS`, and pass the one ffprobe found to ffmpeg explicitly. Others, such as playlists, can open other files.
 
@@ -153,6 +153,7 @@ Three clicks are unexplained. Chromium once had one of 0.055 that didn't come ba
 | MP3 | iOS 18.3.2 couldn't decode Ogg, and WebKit cut samples off Ogg Vorbis. MP3 has the exact length everywhere, apart from Safari's fixed delay. |
 | One MP3 and byte ranges, not separate files | Much less to make and keep track of, and an MP3 can keep its sound. It needs a server with `Range`, which nearly all have. |
 | MP3s are copied as they are | Fast, and nothing is lost. `forceReencode` is for uploads that may hold more than sound. |
+| The manifest is returned, not written | It often belongs in a database, and a second copy in a file could be out of date. It is returned packed, so what the app stores is what the player reads. |
 | A manifest in JSON, with packed positions | It fits in a database, any tool can read and change the rest, and the positions would otherwise be most of it. |
 | One stream for encoding | Encoding in pieces would use more cores, but the pieces have to be joined between frames that depend on each other. |
 | Waveform optional, in its own file | It was 748 of 749 KB of the manifest, and the player doesn't use it. |

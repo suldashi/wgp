@@ -52,20 +52,22 @@ npm install @suldashi/wgp
 
 The package has both sides: `@suldashi/wgp` is the player for your frontend, and `@suldashi/wgp/transcode` and `@suldashi/wgp/serve` are for your server.
 
-**2. Prepare a song** on the server, in an existing folder of its own:
+**2. Prepare a song** on the server, in an existing folder of its own, and keep its manifest:
 
 ```ts
+import { writeFile } from 'node:fs/promises';
 import { prepareSong } from '@suldashi/wgp/transcode';
 
-await prepareSong('song.flac', 'songs/123');
+const { manifest } = await prepareSong('song.flac', 'songs/123');
+await writeFile('songs/123/manifest.json', JSON.stringify(manifest)); // or put it in your database
 ```
 
-The folder then has two files, and the original stays as it is:
+The original stays as it is, and you get two things:
 
-- `song.mp3` is the whole song. If the original already is an MP3, this is an exact copy.
-- `manifest.json` describes it in a KB or two: its length, its sample rate, and a map from times in the song to places in the MP3.
+- `song.mp3`, in the folder, is the whole song. If the original already is an MP3, this is an exact copy.
+- `manifest` describes it in a KB or two of JSON: its length, its sample rate, and a map from times in the song to places in the MP3.
 
-**3. Serve the folder** your own way. They are two plain files, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. The player uses that to download only the bytes of `song.mp3` it needs. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
+**3. Serve the folder** your own way. Here they are two plain files, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. The player uses that to download only the bytes of `song.mp3` it needs. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps. The two can also be apart, with [the manifest in a database and the MP3 on a CDN](docs/server.md#a-database-and-a-cdn).
 
 **4. Play it** in the browser:
 

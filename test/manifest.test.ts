@@ -10,7 +10,8 @@ const manifest: Manifest = {
 };
 
 test('a manifest comes back as it was, also when something else laid out the JSON', () => {
-  const json = encodeManifest(manifest);
+  const packed = encodeManifest(manifest), json = JSON.stringify(packed);
+  assert.deepEqual(decodeManifest(packed), manifest);
   assert.deepEqual(decodeManifest(json), manifest);
   assert.deepEqual(decodeManifest(JSON.stringify(JSON.parse(json), null, 2)), manifest);
   // Some databases put the properties in another order.
@@ -18,20 +19,20 @@ test('a manifest comes back as it was, also when something else laid out the JSO
   assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, totalSamples: 0, chunks: [] })).chunks, []);
 });
 
-test('it is JSON with everything but the chunks, and their positions in base64', () => {
-  const { chunks, ...rest } = manifest, { positions, ...others } = JSON.parse(encodeManifest({ ...manifest, chunks: [{ time: 0, from: 5, bytes: 300, skip: 0, samples: 16_384 }] }));
+test('it has everything but the chunks, and their positions in base64', () => {
+  const { chunks, ...rest } = manifest, { positions, ...others } = encodeManifest({ ...manifest, chunks: [{ time: 0, from: 5, bytes: 300, skip: 0, samples: 16_384 }] });
   assert.deepEqual(others, rest);
   assert.deepEqual([...Buffer.from(positions, 'base64')], [5, 172, 2, 0, 128, 128, 1]);
 });
 
 test('file names can have anything in them', () => {
   for (const file of ['a\nb.mp3', '\n', '\r\n12\n{}\n', '"},\n{"', '\0', '\u2028🎵\\n', '']) {
-    assert.deepEqual(decodeManifest(encodeManifest({ ...manifest, file })), { ...manifest, file }, JSON.stringify(file));
+    assert.deepEqual(decodeManifest(JSON.stringify(encodeManifest({ ...manifest, file }))), { ...manifest, file }, JSON.stringify(file));
   }
 });
 
 test('anything incomplete, damaged or from another version is refused', () => {
-  const json = encodeManifest(manifest), { positions, ...rest } = JSON.parse(json), table = Buffer.from(positions, 'base64');
+  const { positions, ...rest } = encodeManifest(manifest), json = JSON.stringify({ ...rest, positions }), table = Buffer.from(positions, 'base64');
   for (let length = 0; length < json.length; length++) assert.throws(() => decodeManifest(json.slice(0, length)), `${length} letters`);
   const changed = (positions: unknown) => () => decodeManifest(JSON.stringify({ ...rest, positions }));
   for (let length = 0; length < table.length; length++) assert.throws(changed(table.subarray(0, length).toString('base64')), /damaged/, `${length} bytes`);

@@ -29,6 +29,16 @@ export type Manifest = {
   };
 };
 
+/**
+ * A manifest as it is stored and sent, as JSON. Instead of `chunks` it has `positions`: base64 of a packed table with, for each chunk,
+ * how far `from` is after the one before, `bytes`, `skip` and `samples`.
+ * Numbers take 7 bits per byte, the lowest first, and all their bytes except the last have the highest bit set. `time` isn't stored, because it follows from the place.
+ */
+export type PackedManifest = Omit<Manifest, 'chunks'> & {
+  /** Where to find every 5 seconds in the MP3. `decodeManifest` turns it into `chunks`. */
+  positions: string;
+};
+
 /** A manifest this code can't read, because it was made by another version of it. */
 export class OtherVersion extends Error {}
 
@@ -46,12 +56,8 @@ export type Chunk = {
   samples: number;
 };
 
-/**
- * Writes a manifest as JSON, for `manifest.json`. Instead of `chunks` it has `positions`: base64 of a packed table with, for each chunk,
- * how far `from` is after the one before, `bytes`, `skip` and `samples`.
- * Numbers take 7 bits per byte, the lowest first, and all their bytes except the last have the highest bit set. `time` isn't stored, because it follows from the place.
- */
-export function encodeManifest({ chunks, ...rest }: Manifest) {
+/** Packs the chunks of a manifest, for storing or sending it. */
+export function encodeManifest({ chunks, ...rest }: Manifest): PackedManifest {
   let table = '', before = 0;
   for (const { from, bytes, skip, samples } of chunks) {
     for (let value of [from - before, bytes, skip, samples]) {
@@ -62,12 +68,12 @@ export function encodeManifest({ chunks, ...rest }: Manifest) {
     }
     before = from;
   }
-  return JSON.stringify({ ...rest, positions: btoa(table) });
+  return { ...rest, positions: btoa(table) };
 }
 
-/** Reads what `encodeManifest` made. Throws `OtherVersion` if that was another version, and any other error if it is damaged. */
-export function decodeManifest(json: string): Manifest {
-  const { positions, ...rest } = JSON.parse(json) as Omit<Manifest, 'chunks'> & { positions: string };
+/** Unpacks what `encodeManifest` or `prepareSong` made, or the JSON of that. Throws `OtherVersion` if that was another version, and any other error if it is damaged. */
+export function decodeManifest(packed: PackedManifest | string): Manifest {
+  const { positions, ...rest } = typeof packed === 'string' ? JSON.parse(packed) as PackedManifest : packed;
   if (rest.version !== 5) throw new OtherVersion(`This version of wgp can't read version ${rest.version} of the manifest. The song has to be prepared again.`);
   const table = atob(positions), chunks: Chunk[] = [], damaged = () => new Error('The positions in the manifest are damaged.');
   let at = 0, before = 0;
