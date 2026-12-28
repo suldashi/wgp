@@ -2,7 +2,7 @@
 
 **Gapless playback of long songs in the browser, without decoding them whole.**
 
-A browser normally decodes a whole song before the Web Audio API can play it, which takes about 190 MB of memory for 8 minutes of stereo. wgp downloads and decodes a song in short parts and plays them as one unbroken sound, with about 13 MB decoded at a time.
+A browser normally decodes a whole song before the Web Audio API can play it, which takes about 190 MB of memory for 8 minutes of stereo. With wgp a song stays one ordinary MP3. The player downloads and decodes it a few seconds at a time, straight from the middle of the file if need be, and plays that as one unbroken sound. Only about 13 MB is decoded at any moment.
 
 **[Try it in your browser](https://suldashi.github.io/wgp/)**
 
@@ -33,7 +33,7 @@ For projects that need a performant gapless player and need a higher degree of c
 
 If people only need to listen, use those. An `<audio>` element also plays a long song without decoding it whole, and HLS adapts to the connection, can stream live and has a large ecosystem. Neither needs wgp.
 
-They play through the browser's media player, which decides when each sound starts. wgp decodes the parts itself and places them on the Web Audio clock, to the exact sample. Choose it when you need:
+They play through the browser's media player, which decides when each sound starts. wgp decodes the MP3 itself, a few seconds at a time, and places the sound on the Web Audio clock, to the exact sample. Choose it when you need:
 
 - a steady position, to match sound with notes, markers or a game
 - songs that join without a gap
@@ -60,9 +60,12 @@ import { prepareSong } from '@suldashi/wgp/transcode';
 await prepareSong('song.flac', 'songs/123');
 ```
 
-This makes one MP3, or copies the song if it already is one, and a small manifest that says where to find each part of it. The original stays as it is.
+The folder then has two files, and the original stays as it is:
 
-**3. Serve the folder** your own way. The player only needs to download `manifest.json` and parts of the `song.mp3` next to it, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
+- `song.mp3` is the whole song. If the original already is an MP3, this is an exact copy.
+- `manifest.json` describes it in a KB or two: its length, its sample rate, and a map from times in the song to places in the MP3.
+
+**3. Serve the folder** your own way. They are two plain files, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. The player uses that to download only the bytes of `song.mp3` it needs. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps.
 
 **4. Play it** in the browser:
 
@@ -111,15 +114,15 @@ Then open the address it prints.
 
 ### Your own song
 
-To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.json` next to the song, so give every song its own folder. An MP3 is copied as it is, unless you add `--force-reencode`. `--bitrate=128` changes the bitrate for whatever is encoded.
+To prepare a song of your own without writing code, use `npm run convert -- "/path/to/song.flac"`. It writes `song.mp3` and `manifest.json` next to the song, so give every song its own folder, and the original any name but `song.mp3`. An MP3 is copied as it is, unless you add `--force-reencode`. `--bitrate=128` changes the bitrate for whatever is encoded, and `--waveform` also writes `waveform.bin`, for drawing the song.
 
 ## Your own server
 
-wgp is about the player, so the backend is left as an exercise for the reader. The [example server](examples/server/server.ts) is a starting point: it keeps everything in local folders. Change it to store metadata in a database or files in the cloud, or write your own in any language. The player only needs to download the manifest and parts of the MP3 next to it.
+wgp is about the player, so the backend is left as an exercise for the reader. The [example server](examples/server/server.ts) is a starting point: it keeps everything in local folders. Change it to store metadata in a database or files in the cloud, or write your own in any language. All the player needs from it is the manifest, and the MP3 with support for `Range`.
 
 ## Documentation
 
-- **[Using the player](docs/player.md):** everything it can do, playlists, states and errors, effects.
+- **[Using the player](docs/player.md):** everything it can do, playlists, scrubbing, speed, states and errors, effects.
 - **[Preparing and serving songs](docs/server.md):** formats, bitrate, sample rate, the manifest, errors.
 - **[How it works inside](docs/internals.md):** the design, the known limits and the tests, for contributors.
 

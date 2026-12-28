@@ -138,13 +138,13 @@ This is for the whole page, so the player leaves it to you. It also pauses music
 |---|---|
 | `paused` | Standing still, also at the end of the last song. |
 | `playing` | You can hear the song. |
-| `buffering` | Plays as soon as the part it needs is there. |
+| `buffering` | Plays as soon as the next bit of the song is there. |
 | `winding` | Moving fast in either direction, until `wind(0)`. |
 | `scrubbing` | Moving to wherever you drag, until `endScrub()`. |
-| `failed` | The part it needs is missing on the server, or damaged. |
+| `failed` | The MP3 is missing on the server, or damaged where it is needed. |
 | `suspended` | The `AudioContext` isn't running, so there can be no sound. |
 
-`suspended` means the `AudioContext` isn't running, so there can be no sound. You can still call everything, and the player does what you last asked once the context runs. A button that calls `play` is enough to fix it:
+While it is `suspended` you can still call everything, and the player does what you last asked once the context runs. A button that calls `play` is enough to fix it:
 
 ```ts
 player.on('state', ({ to }) => { tapToPlay.hidden = to !== 'suspended'; });
@@ -154,7 +154,7 @@ if (player.state === 'suspended') tapToPlay.hidden = false; // no event for the 
 
 If an `on` callback of yours throws, the player carries on, and the error shows up as an uncaught one.
 
-If playback needs a part of the song that is missing on the server (404 or 410) or damaged, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again. Going somewhere else, with `seek`, `next` or by removing the song, plays on from there.
+If the MP3 is missing on the server (404 or 410), or damaged at the place that playback needs, it stops there: the state becomes `failed` and `error` fires. If the playlist is empty, `play` only fires `error`. Show this to the listener. With no `error` callback, the player logs it with `console.error` instead. `play` tries again. Going somewhere else, with `seek`, `next` or by removing the song, plays on from there.
 
 ### In the background
 
@@ -196,7 +196,7 @@ try {
 
 ```ts
 await Player.open(context, songs, {
-  memoryMB: 64,  // about how much memory to use for audio, at least room for two parts of 5 seconds, about 5
+  memoryMB: 64,  // about how much memory to use for audio, at least about 5, which is room for 10 seconds of the song
   diskMB: 256,   // how much to keep on the device, 0 for nothing
   diskDays: 14,  // how long to keep what isn't played
 });
@@ -224,7 +224,7 @@ await Player.open(context, songs, {
 ```
 
 - **Check the address before you add a secret.** The MP3 is downloaded from next to the manifest. If your server redirects the manifest to another one, such as a CDN, or the manifest names an MP3 elsewhere, the player asks for it there, with whatever your `fetch` adds. If your songs are on another server than the page, compare with that server's origin instead.
-- **Pass the `options` on**, with their headers, because the player uses them to cancel downloads and to ask for a part of an MP3.
+- **Pass the `options` on**, with their headers, because the player uses them to cancel downloads and to ask for only some bytes of an MP3.
 - **It is called again for every retry**, so it can use a new token each time. If it throws, that counts as a bad connection: the player waits and tries again.
 
 ## Visualisations and effects

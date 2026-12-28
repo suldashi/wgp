@@ -30,7 +30,7 @@ const { manifest, reencoded, reportedSeconds } = await prepareSong(source, dir, 
 | `waveform` | `false` | Also writes `waveform.bin`, for apps that draw the song. [`src/manifest.ts`](../src/manifest.ts) describes what is in it. |
 | `signal` | | An `AbortSignal` that stops the work, for example after a time limit. |
 
-The folder then also holds `song.mp3` and `manifest.json`.
+The folder then also holds `song.mp3`, which is the whole song, and `manifest.json`, which the player needs to find its way in it.
 
 It takes MP3, WAV, FLAC, Ogg, AAC, M4A and MP4. ffprobe works out the format and channels from the file itself, so an upload's name doesn't matter. Anything else is refused, also a playlist that would make ffmpeg open other files. A mono song stays mono, and more than two channels are mixed down to stereo.
 
@@ -69,13 +69,13 @@ const context = new AudioContext({ sampleRate: 48000 });
 Most apps should use 48000 and never think about it again. Use 44100 if the player has to fit into an audio setup that already runs at that rate.
 
 - **Always write it out on the client.** `new AudioContext()` without it takes the rate of the device, so it can work on your computer and fail on someone else's.
-- **If they differ, the player refuses the song.** `Player.open`, `add` and `setPlaylist` reject, and the error names both rates. The map in the manifest only fits one rate, and at another the parts wouldn't join exactly.
+- **If they differ, the player refuses the song.** `Player.open`, `add` and `setPlaylist` reject, and the error names both rates. The map in the manifest only fits one rate, and at another the sound wouldn't join exactly.
 - **All songs in a player need the same rate.** To change it, prepare the songs again, at a new address.
 - **Uploads can have any rate.** A copied MP3 keeps its own rate, and the browser converts it. Listeners' devices can have any rate as well.
 
 ## The manifest
 
-`manifest.json` maps times in the song to places in `song.mp3`, one for every 5 seconds:
+`manifest.json` describes the song, and maps times in it to places in `song.mp3`, one for every 5 seconds. The MP3 itself isn't divided: the map only says which bytes to ask for.
 
 ```json
 {"version":5,"sampleRate":48000,"fileRate":48000,"channels":2,"totalSamples":3233664,"chunkSamples":240000,"file":"song.mp3","sha256":"7ee4…","positions":"AIC5Bp…"}
@@ -107,9 +107,9 @@ await database.save(123, encodeManifest(manifest)); // your own
 
 The player looks for `file` next to the address the manifest came from, so serve both from the same folder, or change `file` to the full address of the MP3.
 
-- **Every part starts early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
-- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first part, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, that part stays, as in any other player.
-- **`sha256` is the hash of the whole MP3.** The player keeps a part on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
+- **The bytes for every 5 seconds start early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
+- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first chunk, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, the padding stays, as in any other player.
+- **`sha256` is the hash of the whole MP3.** The player keeps a chunk on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
 - **`file` is relative to the manifest**, so you can move a song's folder anywhere. To keep the MP3 somewhere else, change it to a relative or absolute address. It isn't packed, so any JSON tool will do.
 
 [`src/manifest.ts`](../src/manifest.ts) describes every field, and how the positions are packed.
@@ -137,7 +137,7 @@ const found = await openSongFile(dir, file, request.headers.range); // null if t
 
 It gives the `status` and `headers` to send and a `stream` with the contents, and works with any web server. It only opens the files that belong to a song, so an original kept in the same folder stays private.
 
-- **Any server has to support the `Range` header**, because the player asks for `song.mp3` in parts. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why. If songs are on another origin than the page, allow the `Range` header with CORS too, for older browsers.
+- **Any server has to support the `Range` header**, because the player asks for `song.mp3` a few seconds at a time. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why. If songs are on another origin than the page, allow the `Range` header with CORS too, for older browsers.
 - **Check who may hear the song** before you call it. That is up to your app.
 - **Send the stream with `pipeline`** from `node:stream`, not `pipe`. The player often cancels downloads, and `pipe` would leave the file open each time.
 - **Never change a song at the same address.** Browsers are told to keep the files for good. If you prepare a song again, put it at a new address.

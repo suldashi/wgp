@@ -1,6 +1,6 @@
 # How wgp works inside
 
-wgp plays long songs in the browser without decoding them whole. A Node.js server makes one MP3 of each song, and a manifest that maps times to places in it. The browser player downloads parts of the MP3 and plays them as one unbroken song. A chunk is such a part: 5 seconds of the song, and the bytes to get for it.
+wgp plays long songs in the browser without decoding them whole. A Node.js server makes one MP3 of each song, and a manifest that maps times to places in it. The browser player downloads the MP3 a chunk at a time, with `Range`, and plays the chunks as one unbroken song. A chunk is 5 seconds of the song, and the bytes to get for it. It is only an entry in the manifest: the MP3 isn't divided, and the bytes of neighbouring chunks overlap.
 
 For contributors and coding agents: the design, the rules to keep, and why. For the API, read [Using the player](player.md) and [Preparing and serving songs](server.md).
 
@@ -12,9 +12,9 @@ Needs Node.js 22.18 or newer, and ffmpeg with libmp3lame and ffprobe on the `PAT
 npm install                       # also builds dist/
 npm test                          # fake AudioContext, no sound
 npm run typecheck
-npm run test:browser              # real browsers, silent, about 100 seconds
+npm run test:browser              # real browsers, silent, about 2 minutes
 npm run example                   # after changing src/: updates examples/static/player/, commit the result
-npm run convert -- "/path/to/song.mp3"   # one song per folder
+npm run convert -- "/path/to/original.mp3"   # one song per folder, and not called song.mp3
 ```
 
 `test:browser` first needs `npx playwright install chromium firefox webkit`, once.
@@ -105,7 +105,7 @@ Everything is made in a folder of its own inside the song's folder, and moved wh
 
 `Loader` keeps three lists for the whole playlist, the most urgent first. They are made again when the playhead reaches another chunk or the playlist changes.
 
-1. **Decoded**, about 2.1 MB per stereo chunk: the current chunk, the next 20 seconds and one chunk behind.
+1. **Decoded**, about 2.1 MB per stereo chunk: the current chunk, the next 20 seconds of the song and one chunk behind. At another speed that is still counted in the song, so at 4 it lasts 5 seconds.
 2. **Compressed**, about 0.1 MB each: those, then the first chunk of the next three songs, this one and the previous one, then the rest of this song.
 3. **On disk:** all of those, then the rest of this song and all of the next.
 
@@ -126,7 +126,7 @@ While waiting, the state is `buffering` with one `console.warn` and no `error` e
 
 ### Disk
 
-A part is found by `hash:sampleRate:time`, whatever its address: the hash of its MP3, the rate it was prepared for, because the same MP3 is divided differently for another one, and its time in seconds. Its size has to be right too, in case another version of wgp divided it differently. The hash is of the whole MP3, so it can't tell whether a single part arrived undamaged. One that can't be decoded is removed again. The disk never holds up playing: without IndexedDB, or if it is slow, the player works without it. Chunks are fetched with `no-store`, so the browser doesn't keep a second copy.
+A chunk is found by `hash:sampleRate:time`, whatever its address: the hash of its MP3, the rate it was prepared for, because the same MP3 is divided differently for another one, and its time in seconds. Its size has to be right too, in case another version of wgp divided it differently. The hash is of the whole MP3, so it can't tell whether a single part arrived undamaged. One that can't be decoded is removed again. The disk never holds up playing: without IndexedDB, or if it is slow, the player works without it. Chunks are fetched with `no-store`, so the browser doesn't keep a second copy.
 
 If the browser runs out of room, new files aren't kept until old ones expire. Don't remove old files to make room: Chromium often doesn't give it back, so every try removes more.
 
