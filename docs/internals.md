@@ -191,11 +191,11 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - Songs on the device aren't encrypted. They stay until they expire or the app calls `Player.clearDisk()`.
 - Song files are cached for good, so a song that is prepared again needs a new address.
 - The iPhone's silent switch mutes the player, unless the page sets `navigator.audioSession`.
-- The tests don't cover Safari itself, phones, hidden tabs or bad connections. On Android it was tried by hand, without problems.
+- The tests don't cover Safari itself, phones, hidden tabs or bad connections. Safari and an iPhone were tried by hand with byte ranges, without problems. So was Android, but only before that, with separate files.
 
 ## Open work
 
-- Try it in Safari and on an iPhone, and with many MP3s from different encoders.
+- Try it with many MP3s from different encoders, and on Android again.
 - Encode faster, if that turns out to matter.
 - Try `MediaControls` on an iPhone and in a car, also after a long pause with the screen locked. Not confirmed there yet.
 - Try it on an iPhone with a phone call.
