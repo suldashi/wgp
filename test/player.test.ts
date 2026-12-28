@@ -20,8 +20,18 @@ const tiny: Manifest = { ...manifest, totalSamples: 30_000, chunkSamples: 1000, 
 /** Has chunks of 30 seconds, in the folder `long`. */
 const long: Manifest = { ...manifest, totalSamples: 90_000, chunkSamples: 30_000, chunks: chunks(3, 30) };
 
-type Started = { song: string; chunk: number; at: number; offset: number; stopped?: number };
+type Started = { song: string; chunk: number; at: number; offset: number; /** In seconds. */ length: number; stopped?: number };
 let started: Started[], context: FakeContext, broken: Set<string>, absent: Set<string>, damaged: Set<number>, held: Map<string, () => void>, asked: string[], files: string[];
+
+/** Notes every part that is read, by a stretch. */
+const decoded = ({ song, chunk }: { song: string; chunk: number }, length: number) => ({
+  song, chunk, length, sampleRate: RATE, numberOfChannels: 1,
+  copyFromChannel(to: Float32Array, channel: number, from: number) {
+    assert.ok(channel === 0 && from >= 0 && from + to.length <= length, `read ${from} to ${from + to.length} of ${length}`);
+    reads.push(`${song}${chunk}`);
+  },
+});
+let reads: string[] = [];
 
 class FakeContext extends EventTarget {
   state = 'running'; baseLatency = 0; destination = {};
@@ -40,11 +50,13 @@ class FakeContext extends EventTarget {
     decodes.push(data.chunk);
     if (decodeTime) await (decoder = decoder.then(() => new Promise(resolve => setTimeout(resolve, decodeTime))));
     if (damaged.has(data.chunk)) throw new Error('damaged');
-    if (data.song === 'tiny') return { ...data, sampleRate: RATE, length: 1000 + 2 * OVERLAP };
-    if (data.song === 'long') return { ...data, sampleRate: RATE, length: 30_000 + 2 * OVERLAP };
+    if (data.song === 'tiny') return decoded(data, 1000 + 2 * OVERLAP);
+    if (data.song === 'long') return decoded(data, 30_000 + 2 * OVERLAP);
     const start = data.chunk * CHUNK;
-    return { song: data.song, chunk: data.chunk, sampleRate: RATE, length: Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP };
+    return decoded(data, Math.min(data.song === 'b' ? 15_000 : TOTAL, start + CHUNK) - start + 2 * OVERLAP);
   }
+  /** What a stretch makes. */
+  createBuffer(_: number, length: number, sampleRate: number) { return { song: 'stretched', chunk: -1, length, sampleRate, copyToChannel() {} }; }
   createGain() {
     const none = () => {};
     return { context: this, gain: { value: 1, setValueAtTime: none, linearRampToValueAtTime: none, cancelScheduledValues: none }, connect(to: unknown) { links.push([this, to]); } };
@@ -57,10 +69,10 @@ class FakeContext extends EventTarget {
   createBufferSource() {
     let entry: Started;
     return {
-      buffer: null as unknown as { song: string; chunk: number }, connect(to: unknown) { links.push([this, to]); }, disconnect() {},
+      buffer: null as unknown as { song: string; chunk: number; length: number }, connect(to: unknown) { links.push([this, to]); }, disconnect() {},
       start(at: number, offset: number) { 
         // Counted from the start of the chunk, which is not where its file starts.
-        started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - OVERLAP) / RATE });
+        started.push(entry = { song: this.buffer.song, chunk: this.buffer.chunk, at, offset: Math.round(offset * RATE - OVERLAP) / RATE, length: this.buffer.length / RATE });
        },
       stop(at = 0) { entry.stopped = at; },
     };
@@ -97,7 +109,7 @@ let now = 0;
 let rate = RATE;
 
 beforeEach(() => {
-  asleep = false; beats = []; decodeTime = 0; decoder = Promise.resolve(); decodes = [];
+  asleep = false; beats = []; reads = []; decodeTime = 0; decoder = Promise.resolve(); decodes = [];
   started = []; links = []; cut = new Set(); retryAfter = ''; askedAt = []; caches = []; broken = new Set(); absent = new Set(); damaged = new Set(); held = new Map(); asked = []; files = []; now = 0;
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   mock.method(performance, 'now', () => now);
@@ -1453,4 +1465,138 @@ for (const [browser, click, late] of [['Chromium', 4105, 0], ['WebKit', 3576, 52
 test('says that a song from an older version has to be prepared again', async () => {
   const old = (async () => new Response(JSON.stringify({ ...manifest, version: 4 }))) as typeof fetch;
   await assert.rejects(Player.open(newContext(), 'http://x/manifest.json', { fetch: old }), /version 4 .*prepared again/);
+});
+
+// --- Speed
+
+/** What was made at another speed. */
+const blocks = () => started.filter(({ song }) => song === 'stretched');
+
+test('plays at another speed, on into the next song, and pauses at the end', async () => {
+  for (const speed of [.25, .7, 1.5, 4]) {
+    started = []; reads = [];
+    const { player, states } = await open(['b/manifest.json', 'a/manifest.json']);
+    const tracks: number[] = [];
+    player.on('track', ({ to }) => tracks.push(to));
+    player.speed = speed;
+    await pass(500);
+    player.seek(12_000);
+    player.play();
+    await pass(2000);
+    assert.ok(Math.abs(player.position + (player.track ? 15_000 : 0) - 12_000 - 1980 * speed) < 60, `${player.position} at ${speed}`);
+    player.select(0);
+    player.seek(12_000);
+    started = [];
+    await pass(3000 / speed + 100);
+    assert.equal(player.track, 1, `the next song at ${speed}`);
+    assert.ok(player.position < 200 * speed, `${player.position} into the next song`);
+    assert.ok(blocks().length > 3);
+    blocks().forEach(({ at }, n, all) => assert.ok(!n || Math.abs(at - all[n - 1]!.at - all[n - 1]!.length) < 1e-6, `block ${n} starts where the one before ends`));
+    assert.ok(reads.includes('b1') && reads.includes('a0'));
+    player.seek(44_000);
+    await pass(1000 / speed + 200);
+    assert.deepEqual([player.state, player.position], ['paused', player.duration]);
+    assert.deepEqual(states.filter(state => state !== 'buffering').slice(-1), ['paused']);
+    player.close();
+  }
+});
+
+test('the speed can change at any time, and stays in reach', async () => {
+  const { player, states } = await open();
+  assert.equal(player.speed, 1);
+  player.speed = 100;
+  assert.equal(player.speed, 4);
+  player.speed = 0;
+  assert.equal(player.speed, .25);
+  player.speed = NaN;
+  assert.equal(player.speed, .25);
+  player.speed = 1;
+  await pass(500);
+  assert.deepEqual(states, [], 'it doesn\'t start by itself');
+  player.play();
+  await pass(1000);
+  const from = player.position;
+  player.speed = 2;
+  assert.ok(Math.abs(player.position - from) <= 1, 'stays where it is');
+  await pass(1000);
+  assert.ok(Math.abs(player.position - from - 1960) < 60, `${player.position - from}`);
+  player.speed = 1;
+  assert.equal(started.at(-1)!.song, 'song', 'plays the chunks themselves again');
+  player.pause();
+  player.speed = 3;
+  assert.deepEqual(states, ['playing', 'paused']);
+});
+
+test('at another speed it waits for a chunk that is late, also when it is very close to it', async () => {
+  held.set('3.mp3', () => {});
+  const { player, states } = await open();
+  player.speed = 2;
+  await pass(500);
+  player.play();
+  await pass(16_000);
+  assert.deepEqual(states, ['playing', 'buffering']);
+  assert.ok(player.position > 29_900 && player.position <= 30_000, `${player.position}`);
+  held.get('3.mp3')!();
+  await pass(500);
+  assert.deepEqual(states, ['playing', 'buffering', 'playing']);
+  assert.ok(player.position > 30_000);
+});
+
+test('at another speed a missing chunk fails once, and with hardly any memory it still plays through', async () => {
+  absent.add('3.mp3');
+  const { player, states } = await open(), errors: unknown[] = [];
+  player.on('error', error => errors.push(error));
+  player.speed = 4;
+  await pass(500);
+  player.play();
+  await pass(9000);
+  assert.deepEqual([states, errors.length], [['playing', 'buffering', 'failed'], 1]);
+
+  absent.clear();
+  const small = await open(['a/manifest.json', 'b/manifest.json'], { memoryMB: 0 });
+  small.player.speed = 4;
+  await pass(500);
+  small.player.play();
+  await pass(16_000);
+  assert.deepEqual([small.player.state, small.player.track, small.player.position], ['paused', 1, 15_000]);
+  assert.ok(!small.states.includes('failed'));
+});
+
+test('at another speed the next song can change when it is already lined up', async () => {
+  const { player, states } = await open(['b/manifest.json', 'a/manifest.json', 'tiny/manifest.json']);
+  player.speed = 2;
+  await pass(500);
+  player.seek(12_000);
+  player.play();
+  await pass(500);
+  const before = player.position;
+  reads = [];
+  player.move(2, 1);
+  assert.ok(Math.abs(player.position - before) <= 1);
+  await pass(1500);
+  assert.ok(reads.includes('tiny0') && !reads.includes('a0'), `${reads}`);
+  assert.deepEqual([player.track, player.manifest!.totalSamples], [1, 30_000]);
+  assert.deepEqual(states, ['playing']);
+});
+
+test('at another speed it plays on when timers are held back', async () => {
+  const { player, states } = await open(['b/manifest.json', 'a/manifest.json']);
+  player.speed = 4;
+  await pass(500);
+  player.play();
+  asleep = true;
+  await pass(8000);
+  assert.deepEqual([states, player.track], [['playing'], 1]);
+});
+
+test('a listener that pauses at the next song is not overruled by a new speed', async () => {
+  const { player } = await open(['b/manifest.json', 'a/manifest.json']);
+  player.on('track', () => player.pause());
+  await pass(500);
+  player.seek(14_900);
+  player.play();
+  await pass(100);
+  now += 40; // The next song is heard, but no timer has gone off yet.
+  player.speed = 2;
+  assert.deepEqual([player.track, player.state, player.speed], [1, 'paused', 2]);
 });

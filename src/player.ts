@@ -5,6 +5,7 @@ import { Loader, loadSongs, type Piece, type Song } from './loader.ts';
 import type { Manifest } from './manifest.ts';
 import type { Fetch } from './net.ts';
 import { LEAD, playSnippet, Run } from './output.ts';
+import { type Sound, Stretch } from './stretch.ts';
 
 export type { Manifest };
 
@@ -60,6 +61,15 @@ export type PlayerOptions = {
 
 /** In milliseconds. */
 const TICK = 50, SCRUB_EVERY = 50, WIND_EVERY = 100;
+const SLOWEST = .25, FASTEST = 4;
+/**
+ * At another speed than 1, sound is made in blocks of this many steps, about half a second. This many blocks at a time, and only this far
+ * ahead, in seconds. Both have to be over a second, which is how often there is a chance to make more in a hidden tab.
+ */
+const STEPS = 25, BLOCKS = 3, MADE_AHEAD = 4;
+
+/** A stretch of the playlist within one chunk, in samples from the start of the current song. */
+type Part = { piece: Piece; chunk: number; manifest: Manifest; /** Where its song starts. */ start: number; from: number; to: number };
 
 /** Plays songs from their chunks, one after the other. Times are in milliseconds within the current song, and always mean what you are hearing. */
 export class Player {
@@ -96,9 +106,10 @@ export class Player {
   private at = 0;
   /**
    * What is playing: it began at `startedAt` on the audio clock, and is scheduled up to the sample `end`.
-   * That is counted from the start of the current song, and can be in a later one.
+   * That is counted from the start of the current song, and can be in a later one. It has a `stretch` if the speed isn't 1.
    */
-  private run: { sound: Run; startedAt: number; end: number } | null = null;
+  private run: { sound: Run; startedAt: number; end: number; stretch: Stretch | null } | null = null;
+  private pace = 1;
   private winding: { rate: number; since: number; resume: boolean } | null = null;
   private scrubbing: { resume: boolean } | null = null;
   /** The last one, which may still sound. */
@@ -161,6 +172,22 @@ export class Player {
   get state() { return this.current; }
   get position() { return this.sample() * 1000 / this.sampleRate; }
 
+  /**
+   * How fast songs play, from 0.25 to 4, at the same pitch. 1 by default, and it stays the same for every song. Anything outside that
+   * becomes the nearest. `position` and `duration` are still times in the song. Doesn't change `wind` and `scrub`.
+   */
+  get speed() { return this.pace; }
+  set speed(speed: number) {
+    const pace = Math.min(FASTEST, Math.max(SLOWEST, speed));
+    if (isNaN(pace) || pace === this.pace) return;
+    this.contextChanged();
+    this.follow(); // First, because a `track` listener can pause, or change the playlist.
+    const going = this.run || this.current === 'buffering';
+    if (going) this.halt(); // While the position still goes by the old one.
+    this.pace = pace;
+    if (going) this.start();
+  }
+
   /** Returns a function that stops listening. */
   on<K extends keyof PlayerEvents>(event: K, listener: (event: PlayerEvents[K]) => void) {
     this.listeners[event].add(listener);
@@ -171,7 +198,7 @@ export class Player {
   play() {
     this.contextChanged();
     if (this.closed || this.current === 'playing') return;
-    if (this.current === 'buffering') return this.loader.need(this.piece());
+    if (this.current === 'buffering') return this.loader.need(this.lacking() ?? this.piece());
     if (!this.songs.length) return this.report(new Error('There is nothing to play.'));
     if (this.winding) { this.winding.resume = true; return; }
     if (this.at >= this.song.totalSamples && this.index === this.songs.length - 1) this.at = 0;
@@ -448,16 +475,21 @@ export class Player {
     if (now < 0) return;
     this.index = now;
     if (this.run) {
-      // Songs that still follow in the same order can stay.
-      let end = this.song.totalSamples;
-      for (let n = 1; end < this.run.end && songs[now + n] === old[before + n]; n++) end += songs[now + n]!.manifest.totalSamples;
-      if (end < this.run.end) {
+      // Songs that still follow in the same order can stay. A stretch has looked a little further than it has come.
+      const reached = this.run.end + (this.run.stretch ? Stretch.reach(this.sampleRate) : 0);
+      let end = this.song.totalSamples, n = 1;
+      for (; end < reached && songs[now + n] && songs[now + n] === old[before + n]; n++) end += songs[now + n]!.manifest.totalSamples;
+      if (this.run.stretch) {
+        // The end of one song is already mixed with the start of the next, so that can't be taken back by itself.
+        if (end < reached && songs[now + n] !== old[before + n]) { this.halt(); return this.start(); }
+      } else if (end < this.run.end) {
         this.run.sound.cut(this.timeOf(end));
         this.run.end = end;
       }
     }
     this.loader.focus(this.piece(this.chunkOf(this.sample())));
     if (this.run) this.schedule();
+    else if (this.current === 'buffering') this.start(); // It may have been waiting for a song that is no longer next.
   }
 
   /** Catches up with what you are hearing, if that is the next song by now. */
@@ -497,7 +529,7 @@ export class Player {
   /** What you are hearing of the run. Past the end of the song if that is in the next one. */
   private heard() {
     const { startedAt, end } = this.run!;
-    return Math.min(end, this.at + Math.max(0, this.clock.now() - startedAt) * this.song.sampleRate);
+    return Math.min(end, this.at + Math.max(0, this.clock.now() - startedAt) * this.song.sampleRate * this.pace);
   }
 
   private chunkOf(sample: number, { chunks, chunkSamples } = this.song) {
@@ -505,6 +537,26 @@ export class Player {
   }
 
   private piece(chunk = this.chunkOf(this.at), track = this.index) { return this.songs[track]!.pieces[chunk]!; }
+
+  /** Every chunk between two places, on into the next songs. */
+  private *parts(from: number, to = Infinity): Generator<Part> {
+    let start = 0;
+    for (let track = this.index; track < this.songs.length && from < to; track++) {
+      const { manifest } = this.songs[track]!, end = start + manifest.totalSamples;
+      while (from < end && from < to) {
+        const chunk = this.chunkOf(from - start, manifest), until = Math.min(to, end, start + (chunk + 1) * manifest.chunkSamples);
+        yield { piece: this.piece(chunk, track), chunk, manifest, start, from, to: until };
+        from = until;
+      }
+      start = end;
+    }
+  }
+
+  /** The chunks it takes to start from here. At another speed than 1, the next one too if it is very close. */
+  private needed() { return [...this.parts(this.at, this.at + (this.pace === 1 ? 1 : Stretch.reach(this.sampleRate)))].map(({ piece }) => piece); }
+
+  /** The first of those that isn't ready. */
+  private lacking() { return this.needed().find(piece => !this.loader.get(piece)); }
 
   /** The sample of the song that a decoded chunk begins with, which is a little before the chunk itself. For the first chunk that is below 0. */
   private bufferStart(chunk: number, { chunks, sampleRate, fileRate } = this.song) {
@@ -536,14 +588,18 @@ export class Player {
     if (this.current === 'suspended' && this.context.state !== 'running') { this.later = { ...NOTHING, play: true }; return; }
     if (this.at >= this.song.totalSamples) return this.ended();
     this.snippetDue = false;
-    const piece = this.piece(), rate = this.song.sampleRate;
-    this.loader.need(piece);
-    if (!this.loader.get(piece)) return this.go('buffering');
+    const lacking = this.lacking(), rate = this.song.sampleRate;
+    this.loader.need(lacking ?? this.piece());
+    if (lacking) return this.go('buffering');
+    const stretch = this.pace === 1 ? null : new Stretch(this.sampleRate), block = stretch && this.makeBlock(stretch, this.at);
     this.lastSnippet?.stop();
     // On a whole sample, so every chunk after it is too.
     const startedAt = Math.ceil((this.context.currentTime + LEAD) * rate) / rate;
-    this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at };
-    this.schedule();
+    this.run = { sound: new Run(this.output, startedAt), startedAt, end: this.at, stretch };
+    if (block) this.addBlock(block);
+    // Firefox only passes on what starts and stops when we are done, so making more now could make that late. The next tick does it,
+    // but in a hidden tab that takes too long.
+    if (!block || globalThis.document?.hidden) this.schedule();
     this.warned = false;
     this.go('playing');
   }
@@ -557,23 +613,66 @@ export class Player {
   /** Lines up every chunk that is ready, each starting on the sample after the one before, on into the next songs. */
   private schedule() {
     const run = this.run!;
-    // Where each song starts, counted from the start of the current one.
-    let start = 0;
-    for (let track = this.index; track < this.songs.length; track++) {
-      const song = this.songs[track]!.manifest, { totalSamples, chunkSamples } = song;
-      while (run.end < start + totalSamples) {
-        const from = run.end - start, chunk = this.chunkOf(from, song), buffer = this.loader.get(this.piece(chunk, track));
-        // Too late happens at the end of a song, while its last bit is still on its way to the speakers.
-        if (!buffer || this.timeOf(run.end) < this.context.currentTime) return;
-        const first = this.bufferStart(chunk, song), to = Math.min(totalSamples, (chunk + 1) * chunkSamples);
-        run.sound.add(buffer, this.timeOf(run.end), from - first, to - first);
-        run.end = start + to;
-      }
-      start += totalSamples;
+    if (run.stretch) return this.scheduleStretched(run.stretch);
+    for (const { piece, chunk, manifest, start, from, to } of this.parts(run.end)) {
+      const buffer = this.loader.get(piece);
+      // Too late happens at the end of a song, while its last bit is still on its way to the speakers.
+      if (!buffer || this.timeOf(from) < this.context.currentTime) return;
+      const first = start + this.bufferStart(chunk, manifest);
+      run.sound.add(buffer, this.timeOf(from), from - first, to - first);
+      run.end = to;
     }
   }
 
-  private timeOf(sample: number) { return this.run!.startedAt + (sample - this.at) / this.song.sampleRate; }
+  /** The same for another speed, but only for the next few seconds, because making the sound takes work and memory. */
+  private scheduleStretched(stretch: Stretch) {
+    // Not all at once, so a slow phone doesn't stand still. The next tick makes more.
+    for (let n = 0; n < BLOCKS && this.timeOf(this.run!.end) < this.context.currentTime + MADE_AHEAD; n++) {
+      const block = this.makeBlock(stretch, this.run!.end);
+      if (!block || !this.addBlock(block)) return;
+    }
+  }
+
+  /** Makes the next bit of sound at this speed, from the sample `from`. Shorter if the rest isn't ready, and nothing at the end of the playlist. */
+  private makeBlock(stretch: Stretch, from: number) {
+    const total = this.songs.slice(this.index).reduce((sum, { manifest }) => sum + manifest.totalSamples, 0), steps: Sound[] = [];
+    let end = from;
+    while (steps.length < STEPS && end < total) {
+      const step = stretch.step(Math.round(end), Math.max(0, this.at), (from, to) => this.read(from, to));
+      if (!step) break;
+      steps.push(step);
+      end = Math.min(total, end + stretch.hop * this.pace);
+    }
+    if (!steps.length) return;
+    const buffer = this.context.createBuffer(2, steps.length * stretch.hop, this.sampleRate);
+    steps.forEach((step, n) => step.forEach((channel, c) => buffer.copyToChannel(channel as Float32Array<ArrayBuffer>, c, n * stretch.hop)));
+    return { buffer, end };
+  }
+
+  /** False if it is too late for that. */
+  private addBlock({ buffer, end }: { buffer: AudioBuffer; end: number }) {
+    // Every block is a whole number of samples, but adding up speeds leaves tiny errors.
+    const run = this.run!, at = Math.round(this.timeOf(run.end) * this.sampleRate) / this.sampleRate;
+    if (at < this.context.currentTime) return false;
+    run.sound.add(buffer, at, 0, buffer.length);
+    run.end = end;
+    return true;
+  }
+
+  /** A part of what is decoded, on into the next songs, and silence after the last. Undefined if any of it isn't ready. */
+  private read(from: number, to: number): Sound | undefined {
+    const sound = [new Float32Array(to - from), new Float32Array(to - from)] as const;
+    for (const part of this.parts(from, to)) {
+      const buffer = this.loader.get(part.piece);
+      if (!buffer) return;
+      const first = part.start + this.bufferStart(part.chunk, part.manifest);
+      // Mono is the same on both sides.
+      sound.forEach((channel, c) => buffer.copyFromChannel(channel.subarray(part.from - from, part.to - from), Math.min(c, buffer.numberOfChannels - 1), part.from - first));
+    }
+    return [...sound];
+  }
+
+  private timeOf(sample: number) { return this.run!.startedAt + (sample - this.at) / this.song.sampleRate / this.pace; }
 
   private tick() {
     if (!this.canMove()) return;
@@ -585,6 +684,7 @@ export class Player {
     } else if (this.run) {
       if (sample >= totalSamples) this.ended();
       else if (this.ranDry()) this.stall();
+      else if (this.run.stretch) this.schedule();
     }
   }
 
@@ -596,26 +696,26 @@ export class Player {
   private stall() {
     const { end } = this.run!;
     this.halt();
-    this.at = end;
+    this.at = Math.round(end);
     this.start();
   }
 
   private loaded(piece: Piece) {
     if (this.run) this.ranDry() ? this.stall() : this.schedule();
-    else if (this.current === 'buffering' && piece === this.piece()) this.start();
+    else if (this.current === 'buffering' && this.needed().includes(piece)) this.start();
     else this.snippet();
   }
 
   private missing(piece: Piece, error: unknown) {
     // Any other chunk is asked for again when it's needed.
-    if (this.current !== 'buffering' || piece !== this.piece()) return;
+    if (this.current !== 'buffering' || piece !== this.lacking()) return;
     this.go('failed');
     this.report(error);
   }
 
   /** Nothing is wrong with the player, but a mistake in the app's `fetch` or an expired login would otherwise look like a slow connection. */
   private waiting(piece: Piece, error: unknown) {
-    if (this.warned || this.current !== 'buffering' || piece !== this.piece()) return;
+    if (this.warned || this.current !== 'buffering' || piece !== this.lacking()) return;
     this.warned = true;
     console.warn('The player is waiting for a part of the song, and keeps trying:', error);
   }

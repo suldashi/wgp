@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { Player } from '@suldashi/wgp';
 import { manifestUrl, uploadSong, type Song } from './api.ts';
 import NowPlaying from './components/NowPlaying.vue';
 import PlayerControls from './components/PlayerControls.vue';
 import SeekBar from './components/SeekBar.vue';
 import SongList from './components/SongList.vue';
+import SpeedPicker from './components/SpeedPicker.vue';
 import UploadButton from './components/UploadButton.vue';
 import { usePlayer } from './usePlayer.ts';
 
@@ -31,6 +32,9 @@ function choose(n: number) {
   play();
 }
 
+const speed = ref(player.speed);
+watch(speed, value => { player.speed = value; });
+
 /** Back to the start of the song first, like most players. */
 function previous() {
   if (player.position > 3000 || player.track === 0) player.seek(0);
@@ -51,6 +55,7 @@ async function upload(file: File) {
       <SeekBar :position="position" :duration="duration" :disabled="track < 0" @scrub="ms => player.scrub(ms)" @release="player.endScrub()" />
       <PlayerControls :playing="playing" :empty="track < 0" :last="track >= songs.length - 1"
         @previous="previous" @play="play" @pause="player.pause()" @next="player.next()" />
+      <SpeedPicker v-model="speed" />
     </section>
     <SongList v-if="list.length" :songs="list" :current="track" @choose="choose" />
     <UploadButton :upload="upload" />

@@ -33,6 +33,7 @@ npm run convert -- "/path/to/song.mp3"   # one song per folder
 | `src/delay.ts` | browser | Finds out how many samples this browser leaves out of a part of an MP3 |
 | `src/disk.ts` | browser | Keeps files between visits, in IndexedDB |
 | `src/output.ts` | browser | Plays pieces of sound at exact times, with short fades |
+| `src/stretch.ts` | browser | Makes sound faster or slower at the same pitch |
 | `src/clock.ts` | browser | A steady position from the jittery audio clock |
 | `src/beat.ts` | browser | Keeps timers going in a hidden tab |
 | `scripts/convert.ts` | Node.js | Prepares one song from the command line |
@@ -58,6 +59,7 @@ Breaking one of these causes bugs that are hard to notice.
 - The `AudioContext` must run at the manifest's sample rate, or chunks don't start on whole samples and the joins can be heard.
 - Plan every start and stop 20 ms ahead (`LEAD`), with an 8 ms fade (`FADE`). Starts and stops need the same lead, or old and new sound add up.
 - Don't read `gain.value` to see how far a fade is. Firefox leaves automation out of it. `Run` works it out from the times.
+- Don't work long in the task that starts or stops sound. Firefox only passes that on when the task ends, so after more than `LEAD` it is late and clicks.
 - Schedule with `currentTime`. Use `Clock` only for the position.
 - Decode one chunk at a time, the most urgent first. Decoding can't be cancelled.
 
@@ -93,6 +95,7 @@ Everything is made in a folder of its own inside the song's folder, and moved wh
 ### Playing
 
 - **Scheduling:** `schedule` lines up every decoded chunk, on into the next songs. `follow` changes the current song once it is heard, up to 50 ms late.
+- **Speed:** at 1, chunks are played as they are. At any other speed, `Stretch` makes new sound from them, in steps of 20 ms. Each step begins up to 15 ms from where it should, where the waves fit best on the step before, and is faded into it (WSOLA). It reads across chunks and songs, so joins need nothing special. `scheduleStretched` makes blocks of half a second, up to 4 seconds ahead: one when it starts, and more with every tick. It needs 55 ms of the song beyond where it is, so close to the end of a chunk it waits for the next one too (`needed`).
 - **Position:** `Clock` follows `performance.now()` and averages its difference with the audio clock over half a second. It starts again if they differ by more than 50 ms.
 - **WebKit** leaves out the first 529 samples of every part, and other browsers don't. `decoderSkip` finds out once, and `bufferStart` takes it into account.
 - **Suspended:** this state comes before all others while the context isn't running. `later` keeps what to do afterwards. The context reports changes late, so calls check `context.state` first, through `contextChanged`.
@@ -157,6 +160,8 @@ Three clicks are unexplained. Chromium once had one of 0.055 that didn't come ba
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost. |
 | ffprobe, not an npm package | It normally comes with ffmpeg and agrees with it, and apps don't have to work out the format. |
 | Songs are only gapless if the originals are | Trimming or smoothing by guesswork could change the music. |
+| Speed keeps the pitch | It is what people expect from a player. `playbackRate` would be much simpler, but works like a tape. |
+| Stretching on the main thread | It takes about 4 ms for every second on a Mac. An `AudioWorklet` needs its own file or a `blob:` address, and a clock of its own. |
 | No lock screen controls | Tried as `MediaControls`, with a silent `<audio>` and Media Session. It was unreliable, mostly on iPhones, and apps can do it themselves. |
 | Sample rate set on both sides | The app makes the `AudioContext`, so the player can't choose. |
 | Only `fetch` can be injected | Apps need it for headers. The rest is the same everywhere. |
@@ -179,6 +184,9 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - A part whose size differs from the manifest is tried forever, and so is a server without `Range`.
 - A copied MP3 that ends in the middle of a sound is off by up to 0.03 in its last 1000 samples, whatever decodes it. The browser test allows that where two of them join, but nowhere else.
 - Playback stops at a missing chunk. The app has to `seek` past it.
+- Changing the speed repeats what was on its way to the speakers, usually a few hundredths of a second, but more with Bluetooth.
+- At another speed than 1, changing the next song in the last 4 seconds starts the sound again from the same place.
+- Far from speed 1, sharp sounds such as drums are heard twice or left out, because a step is 20 ms whatever the speed.
 - Removing the current song isn't gapless, and changing the next one in the last instant can click.
 - Long playlists open slowly: about 25 seconds for 1000 songs at 100 ms per request.
 - Opening a song downloads all of it and the next one, as far as there is room.
@@ -192,5 +200,6 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - Try it with many MP3s from different encoders, and on Android again.
 - Encode faster, if that turns out to matter.
 - Try it on an iPhone with a phone call.
+- Try other speeds on a phone.
 - Open long playlists faster, without one request per manifest. Undecided.
 - Offline use. Chunks are on disk, but manifests aren't.

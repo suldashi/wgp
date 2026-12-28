@@ -21,6 +21,7 @@ For projects that need a performant gapless player and need a higher degree of c
 - **Gapless** playback, also from one song into the next.
 - **An exact position**, for apps that depend on timing.
 - **Seeking, scrubbing and winding** with sound, in both directions.
+- **Any speed** from 1/4 to 4 times, at the same pitch.
 - **Playback that keeps going** on a bad connection and in a hidden tab.
 - **Your own `AudioContext`**, effects and visualisations.
 - **No npm dependencies** at runtime, and written in TypeScript.

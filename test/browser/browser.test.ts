@@ -126,6 +126,16 @@ describe('in real browsers', { concurrency: true }, () => {
       });
     });
 
+    // Only encoded songs: a copied MP3 can end with a few rough samples, which are in the file at any speed.
+    test('other speeds keep the pitch and don\'t click, also where chunks and songs join', async t => {
+      const result = await run('speeds');
+      t.diagnostic(`${name}: peak ${result.peak.toFixed(3)}, bend ${result.bend.toFixed(4)}, speeds ${result.rates.map(rate => rate.toFixed(3))}, period ${result.period}`);
+      clean(result);
+      assert.equal(result.period, 109); // 48000 / 440
+      for (const rate of result.rates) assert.ok(Math.abs(rate - 1) < .05, `it moved at ${rate} times the speed`);
+      assert.equal(result.state, 'playing');
+    });
+
     test('says so when CORS is the problem, and only then', async () => {
       const { origin, elsewhere, redirected, gone } = await run('blocked');
       for (const message of [elsewhere, redirected]) assert.ok(message.includes('CORS') && message.includes(`Access-Control-Allow-Origin: ${origin}`), message);

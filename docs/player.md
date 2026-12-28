@@ -5,6 +5,7 @@ The browser side of wgp. Start with the [README](../README.md) for a first page 
 - [At a glance](#at-a-glance)
 - [Playlists](#playlists)
 - [Scrubbing and winding](#scrubbing-and-winding)
+- [Speed](#speed)
 - [The AudioContext](#the-audiocontext)
 - [States and errors](#states-and-errors)
 - [Memory and disk](#memory-and-disk)
@@ -23,6 +24,7 @@ Times are in milliseconds, within the current song.
 | `scrub(ms)` | Goes there and plays a sliver of sound, for dragging. |
 | `endScrub()` | You let go: keeps playing if it was playing. |
 | `wind(rate)` | Fast forward with `4`, reverse with `-4`, and `0` to let go. |
+| `speed` | How fast songs play, from `0.25` to `4`, at the same pitch. |
 | `next()`, `previous()`, `select(n)` | Goes to another song. |
 | `add(songs)`, `remove(n)`, `move(from, to)`, `setPlaylist(songs)` | Changes the playlist, also while it plays. |
 | `position`, `duration`, `state` | |
@@ -86,6 +88,20 @@ forward.onlostpointercapture = () => player.wind(0);
 - **Always end a scrub.** The player can't know when you let go, and stays in the state `scrubbing` until then. Calling `endScrub` too often does no harm. `change` alone isn't enough, because browsers leave it out if you let go exactly where you started.
 - **A play button** should keep showing what it did while the state is `scrubbing` or `winding`, because that is what the player goes back to.
 - **Other calls, such as `play`, `pause`, `seek` and `next`,** end the scrub too. The next `scrub` starts a new one.
+
+## Speed
+
+```ts
+player.speed = 1.5; // from 0.25 to 4, and 1 is normal
+```
+
+You can set it at any time, also while it plays. It stays the same for every song until you change it, and a number outside the range becomes the nearest one in it.
+
+- **The pitch stays the same.** The further you go from 1, the more you can hear that the sound was stretched. At exactly 1 it is untouched.
+- **`position`, `duration` and `seek` are still times in the song.** At speed 2, `position` moves 2 seconds every second. What you hear can be up to 15 ms away from it, because the player looks for the place where the waves fit best.
+- **Songs still follow each other** without a gap.
+- **`wind` and `scrub` don't use it.** `wind(4)` is always 4 times normal speed.
+- **For a slider, use `change` and not `input`**, because every change starts the sound again from the place you hear.
 
 ## The AudioContext
 

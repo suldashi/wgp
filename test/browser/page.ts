@@ -143,6 +143,32 @@ const checks = {
     return judge();
   },
 
+  /** Plays over joins at other speeds, and then changes the speed again and again. */
+  async speeds() {
+    await play();
+    const rates: number[] = [], along = () => player.position + (player.track ? player.tracks[0]!.totalSamples / RATE * 1000 : 0);
+    for (const speed of [.25, .6, 1.5, 4]) {
+      player.speed = speed;
+      player.select(0);
+      player.seek(4800);
+      await sleep(400);
+      const from = along(), since = performance.now();
+      await sleep(900);
+      rates.push((along() - from) / (performance.now() - since) / speed);
+    }
+    for (let n = 0; n < 30; n++) {
+      player.speed = [.25, 1, 2, .7, 4][n % 5]!;
+      await wait(n);
+    }
+    player.speed = 1.3;
+    await sleep(300);
+    const sound = await recorded(), periods: number[] = [];
+    // How far apart the waves are, which is the pitch.
+    for (let i = 1, last = 0; i < sound.length; i++) if (sound[i - 1]! < 0 && sound[i]! >= 0) { periods.push(i - last); last = i; }
+    periods.sort((a, b) => a - b);
+    return { ...await judge(), rates, period: periods[periods.length >> 1]! };
+  },
+
   /** What the errors say for a file on another origin, one that is redirected there, and a server that isn't there. */
   async blocked() {
     const elsewhere = location.origin.replace('127.0.0.1', 'localhost');
