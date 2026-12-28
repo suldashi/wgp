@@ -80,7 +80,6 @@
 </footer>
 
 <script type="module">
-  import { MediaControls } from './player/controls.js';
   import { Player } from './player/player.js';
 
   // Each has its own folder, made with `npm run convert -- --waveform`.
@@ -169,12 +168,15 @@
     // --- Controls
 
     const active = () => player.state === 'playing' || player.state === 'buffering';
-    const play = () => controls.play();
+    const play = () => {
+      // So an iPhone on silent plays it too, like a music app.
+      if ('audioSession' in navigator) navigator.audioSession.type = 'playback';
+      player.play();
+    };
     const toggle = () => active() ? player.pause() : play();
     $('play').onclick = toggle;
     $('next').onclick = () => player.next();
-    const previous = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
-    $('previous').onclick = previous;
+    $('previous').onclick = () => player.position > 3000 || player.track === 0 ? player.seek(0) : player.previous();
     $('join').onclick = () => {
       // Exactly to the next line in the waveform. After the last one, to the next song, and from the last song to the first.
       const { chunkSamples, chunks } = player.manifest, length = chunkSamples / RATE * 1000;
@@ -205,20 +207,12 @@
     }
 
     $('clear').onclick = async () => {
-      controls.close();
       player.close();
       await Player.clearDisk();
       await context.close();
       $('clear').parentElement.textContent = 'The songs are gone from your browser. Reload the page to listen again.';
       for (const control of document.querySelectorAll('main button, main input')) control.disabled = true;
     };
-
-    // --- Lock screen and car
-
-    const controls = new MediaControls(player, {
-      metadata: track => ({ title: songs[track].title, artist: 'Kevin MacLeod', album: 'wgp example' }),
-      actions: { previoustrack: previous },
-    });
 
     // --- What you see
 

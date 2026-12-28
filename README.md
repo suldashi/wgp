@@ -22,7 +22,6 @@ For projects that need a performant gapless player and need a higher degree of c
 - **An exact position**, for apps that depend on timing.
 - **Seeking, scrubbing and winding** with sound, in both directions.
 - **Playback that keeps going** on a bad connection and in a hidden tab.
-- **Lock screen and car controls**, with an [optional helper](docs/player.md#lock-screen-and-car).
 - **Your own `AudioContext`**, effects and visualisations.
 - **No npm dependencies** at runtime, and written in TypeScript.
 
