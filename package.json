@@ -1,7 +1,26 @@
 {
   "name": "@suldashi/wgp",
   "version": "0.4.1",
-  "description": "Gapless playback of long songs in the browser, without decoding them whole.",
+  "description": "Gapless playback of long songs in the browser with the Web Audio API. Plays MP3s a few seconds at a time, without decoding them whole.",
+  "keywords": [
+    "gapless",
+    "gapless-playback",
+    "audio",
+    "audio-player",
+    "music-player",
+    "web-audio",
+    "web-audio-api",
+    "webaudio",
+    "mp3",
+    "playlist",
+    "seek",
+    "scrubbing",
+    "playback-speed",
+    "time-stretch",
+    "streaming",
+    "browser",
+    "typescript"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/suldashi/wgp.git"
