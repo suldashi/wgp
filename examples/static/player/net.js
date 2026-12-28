@@ -59,7 +59,14 @@ export async function download(fetch, url, signal, options = {}, part) {
     };
     const headers = part && { headers: { range: `bytes=${part.from}-${part.from + part.bytes - 1}` } };
     const read = async () => {
-        const response = await fetch(url, { ...options, ...headers, signal: request.signal }).catch(async (error) => { throw request.signal.aborted ? error : await explain(error, url); });
+        let response;
+        // Not with `catch(async ...)`, as a precaution: Firefox once reported cancelled downloads as errors nobody handled, and this stopped it.
+        try {
+            response = await fetch(url, { ...options, ...headers, signal: request.signal });
+        }
+        catch (error) {
+            throw request.signal.aborted ? error : await explain(error, url);
+        }
         if (!response.ok)
             throw new Refused(response, url);
         // Not worth reading: it is the whole song, or something else, such as the login page of a Wi-Fi network.
