@@ -2,7 +2,7 @@
 
 wgp plays long songs in the browser without decoding them whole. A Node.js server makes one MP3 of each song, and a manifest that maps times to places in it. The browser player downloads the MP3 a chunk at a time, with `Range`, and plays the chunks as one unbroken song. A chunk is 5 seconds of the song, and the bytes to get for it. It is only an entry in the manifest: the MP3 isn't divided, and the bytes of neighbouring chunks overlap.
 
-For contributors and coding agents: the design, the rules to keep, and why. For the API, read [Using the player](player.md) and [Preparing and serving songs](server.md).
+For contributors and coding agents: the design, the rules to keep, and why. For the API, read [Using the player](player.md) and [Preparing songs](preparing.md).
 
 ## Commands
 
@@ -25,7 +25,6 @@ npm run convert -- "/path/to/original.mp3"   # one song per folder, and not call
 |---|---|---|
 | `src/transcode.ts` | Node.js | `prepareSong`: song in, MP3 written and manifest returned |
 | `src/mp3.ts` | Node.js | Finds the frames of an MP3, and maps times to them |
-| `src/serve.ts` | Node.js | `openSongFile`: headers and stream for one file, or a part of it |
 | `src/manifest.ts` | both | The manifest (version 5): its type, and `encodeManifest` and `decodeManifest`. All that the two sides share |
 | `src/player.ts` | browser | The public `Player`: states, position, scheduling, playlist |
 | `src/loader.ts` | browser | Decides what to have ready, downloads and decodes it |
@@ -38,7 +37,7 @@ npm run convert -- "/path/to/original.mp3"   # one song per folder, and not call
 | `src/beat.ts` | browser | Keeps timers going in a hidden tab |
 | `scripts/convert.ts` | Node.js | Prepares one song from the command line |
 | `examples/static/` | browser | Page with four songs and a compiled copy of the player, published on GitHub Pages |
-| `examples/server/` | Node.js | Takes uploads, prepares and serves them. No packages of its own: it finds `@suldashi/wgp` in this one, so it needs `dist/` |
+| `examples/server/` | Node.js | Takes uploads, prepares and serves them. Its `serve.ts` answers `Range`, and the tests use that too. No packages of its own: it finds `@suldashi/wgp` in this one, so it needs `dist/` |
 | `examples/vue/` | browser | Vue app for that server. Own `package.json` and `typecheck`, uses `dist/` through a link |
 
 The host app handles accounts, uploads, storage and who may hear a song.
@@ -157,6 +156,7 @@ Three clicks are unexplained. Chromium once had one of 0.055 that didn't come ba
 | A manifest in JSON, with packed positions | It fits in a database, any tool can read and change the rest, and the positions would otherwise be most of it. |
 | One stream for encoding | Encoding in pieces would use more cores, but the pieces have to be joined between frames that depend on each other. |
 | Waveform optional, in its own file | It was 748 of 749 KB of the manifest, and the player doesn't use it. |
+| No API for serving files | Nearly every web server, bucket and framework supports `Range`. The example server shows how to do it in plain Node.js. |
 | One hash for the song, not one for every chunk | Hashes were three quarters of the manifest. All it costs is that a part can't be checked before it is kept. |
 | IndexedDB, not the Cache API | The Cache API only works on https and localhost. |
 | ffprobe, not an npm package | It normally comes with ffmpeg and agrees with it, and apps don't have to work out the format. |
@@ -193,7 +193,7 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - Long playlists open slowly: about 25 seconds for 1000 songs at 100 ms per request.
 - Opening a song downloads all of it and the next one, as far as there is room.
 - Songs on the device aren't encrypted. They stay until they expire or the app calls `Player.clearDisk()`.
-- Song files are cached for good, so a song that is prepared again needs a new address.
+- A song that is prepared again needs a new address, or an old manifest from a cache can end up with the new MP3.
 - The iPhone's silent switch mutes the player, unless the page sets `navigator.audioSession`.
 - The tests don't cover Safari itself, phones, hidden tabs or bad connections. Safari and an iPhone were tried by hand with byte ranges, without problems. So was Android, but only before that, with separate files.
 

@@ -27,7 +27,7 @@ For projects that need a performant gapless player and need a higher degree of c
 - **No npm dependencies** at runtime, and written in TypeScript.
 
 > [!NOTE]
-> wgp requires a processing step on the server for all audio. This is included in the project. The server needs Node.js 22.18 or newer, and [ffmpeg](https://ffmpeg.org) with libmp3lame and ffprobe (not included) on its `PATH`.
+> Every song has to be prepared once before wgp can play it. The tool for that is included. It needs Node.js 22.18 or newer, and [ffmpeg](https://ffmpeg.org) with libmp3lame and ffprobe (not included) on its `PATH`.
 
 ## Why not HLS or `<audio>`?
 
@@ -50,9 +50,9 @@ In return, you prepare every song first, and there is one quality for every conn
 npm install @suldashi/wgp
 ```
 
-The package has both sides: `@suldashi/wgp` is the player for your frontend, and `@suldashi/wgp/transcode` and `@suldashi/wgp/serve` are for your server.
+The package has two parts: `@suldashi/wgp` is the player, for the browser, and `@suldashi/wgp/transcode` prepares songs, in Node.js.
 
-**2. Prepare a song** on the server, in an existing folder of its own, and keep its manifest:
+**2. Prepare a song** in Node.js, in an existing folder of its own, and keep its manifest:
 
 ```ts
 import { writeFile } from 'node:fs/promises';
@@ -67,7 +67,7 @@ The original stays as it is, and you get two things:
 - `song.mp3`, in the folder, is the whole song. If the original already is an MP3, this is an exact copy.
 - `manifest` describes it in a KB or two of JSON: its length, its sample rate, and a map from times in the song to places in the MP3.
 
-**3. Serve the folder** your own way. Here they are two plain files, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. The player uses that to download only the bytes of `song.mp3` it needs. In Node.js, [`openSongFile`](docs/server.md#serving-the-files) from `@suldashi/wgp/serve` helps. The two can also be apart, with [the manifest in a database and the MP3 on a CDN](docs/server.md#a-database-and-a-cdn).
+**3. Serve the folder** your own way. Here they are two plain files, so any web server, storage bucket or CDN will do, as long as it supports the `Range` header. The player uses that to download only the bytes of `song.mp3` it needs. The two can also be apart, with [the manifest in a database and the MP3 on a CDN](docs/preparing.md#a-database-and-a-cdn).
 
 **4. Play it** in the browser:
 
@@ -79,6 +79,20 @@ const player = await Player.open(context, '/songs/123/manifest.json');
 
 playButton.onclick = () => player.play(); // browsers only allow sound after a click or tap
 ```
+
+## Preparing songs
+
+`prepareSong(source, dir, options)` takes MP3, WAV, FLAC, Ogg, AAC, M4A and MP4. An MP3 is copied as it is, and anything else is encoded. The options:
+
+| Option | Default | |
+|---|---|---|
+| `bitrate` | `192` | For whatever is encoded, in kbit/s. |
+| `forceReencode` | `false` | Encodes MP3s too, which removes their tags and pictures. Use it for uploads from people you don't know. |
+| `sampleRate` | `48000` | Or `44100`. The `AudioContext` needs the same one. |
+| `waveform` | `false` | Also writes `waveform.bin`, for drawing the song. |
+| `signal` | | An `AbortSignal`, for example for a time limit. |
+
+It rejects with `UnreadableAudio` if the file isn't audio it can read. Everything else is in [Preparing songs](docs/preparing.md).
 
 ## Examples
 
@@ -120,12 +134,19 @@ To prepare a song of your own without writing code, use `npm run convert -- "/pa
 
 ## Your own server
 
-wgp is about the player, so the backend is left as an exercise for the reader. The [example server](examples/server/server.ts) is a starting point: it keeps everything in local folders. Change it to store metadata in a database or files in the cloud, or write your own in any language. All the player needs from it is the manifest, and the MP3 with support for `Range`.
+wgp has no server of its own, and works with any, in any language. All the player needs is the manifest, and the MP3 from a server that:
+
+- supports the `Range` header
+- sends CORS headers, if it is on another origin than the page
+- starts answering within 10 seconds
+- never changes a song at the same address
+
+The [example server](examples/server/server.ts) is a starting point. It keeps everything in local folders, and its [`serve.ts`](examples/server/serve.ts) shows how to answer `Range` in plain Node.js.
 
 ## Documentation
 
 - **[Using the player](docs/player.md):** everything it can do, playlists, scrubbing, speed, states and errors, effects.
-- **[Preparing and serving songs](docs/server.md):** formats, bitrate, sample rate, the manifest, errors.
+- **[Preparing songs](docs/preparing.md):** formats, bitrate, sample rate, the manifest, errors, and what a server has to do.
 - **[How it works inside](docs/internals.md):** the design, the known limits and the tests, for contributors.
 
 ## Licence

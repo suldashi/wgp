@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { decodeManifest, type PackedManifest } from '../src/manifest.ts';
-import { openSongFile } from '../src/serve.ts';
+import { openSongFile } from '../examples/server/serve.ts';
 import { prepareSong, UnreadableAudio } from '../src/transcode.ts';
 
 const RATE = 48000;

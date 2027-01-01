@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { after, before, describe, test } from 'node:test';
 import { chromium, firefox, webkit, type Browser } from 'playwright';
-import { openSongFile } from '../../src/serve.ts';
+import { openSongFile } from '../../examples/server/serve.ts';
 import { prepareSong } from '../../src/transcode.ts';
 import type { Checks } from './page.ts';
 

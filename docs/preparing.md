@@ -1,6 +1,6 @@
-# Preparing and serving songs
+# Preparing songs
 
-The server side of wgp. It runs in Node.js and needs [ffmpeg](https://ffmpeg.org) with libmp3lame on the `PATH`, and ffprobe, which normally comes with it.
+`@suldashi/wgp/transcode` makes songs ready for the player. It runs in Node.js and needs [ffmpeg](https://ffmpeg.org) with libmp3lame on the `PATH`, and ffprobe, which normally comes with it.
 
 - [Preparing a song](#preparing-a-song)
 - [MP3s and encoding](#mp3s-and-encoding)
@@ -42,7 +42,7 @@ It takes MP3, WAV, FLAC, Ogg, AAC, M4A and MP4. ffprobe works out the format and
 
 `song.mp3` is always decoded once from start to end before it is accepted.
 
-**Keep the original**, because you need it to prepare the song again. It can be in the same folder, under any name but `song.mp3`. If the folder already has a `song.mp3` or `waveform.bin`, `prepareSong` refuses to replace it.
+**Keep the original**, because you need it to prepare the song again. It can be in the same folder, under any name but `song.mp3`, but then make sure your server doesn't give it to listeners. If the folder already has a `song.mp3` or `waveform.bin`, `prepareSong` refuses to replace it.
 
 ## MP3s and encoding
 
@@ -146,43 +146,15 @@ If `prepareSong` rejects, it leaves nothing behind in the folder, and the origin
 
 ## Serving the files
 
-```ts
-import { openSongFile } from '@suldashi/wgp/serve';
+Serve `song.mp3` and the manifest with whatever you already use: a web server, a storage bucket, a CDN or your own code. It has to do a few things:
 
-const found = await openSongFile(dir, file, request.headers.range); // null if there is no such file
-```
-
-It gives the `status` and `headers` to send and a `stream` with the contents, and works with any web server. It only opens `song.mp3`, `waveform.bin` and a `manifest.json` you put there, so an original kept in the same folder stays private.
-
-- **Any server has to support the `Range` header**, because the player asks for `song.mp3` a few seconds at a time. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why. If they are on another origin than the page, they need [CORS](#a-database-and-a-cdn) too.
-- **Check who may hear the song** before you call it. That is up to your app.
-- **Send the stream with `pipeline`** from `node:stream`, not `pipe`. The player often cancels downloads, and `pipe` would leave the file open each time.
-- **Never change a song at the same address.** Browsers are told to keep the files for good. If you prepare a song again, put it at a new address.
+- **Support the `Range` header**, because the player asks for `song.mp3` a few seconds at a time. Most servers, buckets and CDNs do, but `python3 -m http.server` doesn't. Without it the player keeps `buffering`, and the console says why.
+- **Send CORS headers** if the files are on another origin than the page. See [A database and a CDN](#a-database-and-a-cdn).
 - **Start answering within 10 seconds.** The player treats anything slower as a stalled connection.
+- **Never change a song at the same address.** If you prepare a song again, put it at a new one. Otherwise an old manifest from a cache can end up with the new MP3.
+- **Serve only what listeners may have.** If the original is in the same folder, don't serve the whole folder. Who may hear a song is up to your app.
 
-Together, with nothing but Node.js:
-
-```ts
-import { mkdir, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { pipeline } from 'node:stream/promises';
-import { openSongFile } from '@suldashi/wgp/serve';
-import { prepareSong } from '@suldashi/wgp/transcode';
-
-await mkdir('songs/123', { recursive: true });
-const { manifest } = await prepareSong('song.flac', 'songs/123');
-await writeFile('songs/123/manifest.json', JSON.stringify(manifest));
-
-createServer(async (request, response) => {
-  const [, id, name] = /^\/songs\/(\d+)\/([^/]+)$/.exec(request.url) ?? [];
-  const file = id && await openSongFile(`songs/${id}`, name, request.headers.range);
-  if (!file) return response.writeHead(404).end();
-  response.writeHead(file.status, file.headers);
-  await pipeline(file.stream, response).catch(() => {}); // the player often cancels a download
-}).listen(3000);
-```
-
-The [example server](../examples/server/server.ts) also takes uploads.
+In plain Node.js you have to answer `Range` yourself. The [example server](../examples/server/server.ts) does that in [`serve.ts`](../examples/server/serve.ts), a small file without dependencies that you can copy. Send its stream with `pipeline` from `node:stream`, not `pipe`: the player often cancels downloads, and `pipe` would leave the file open each time.
 
 ## A database and a CDN
 
@@ -214,6 +186,6 @@ const player = await Player.open(context, '/api/songs/123');
 
 - **The CDN has to support `Range` and CORS.** On another origin than the page, it has to send `Access-Control-Allow-Origin` with the page's origin, or `*`. Older browsers also need `Access-Control-Allow-Headers: Range`. If it doesn't, the player keeps `buffering`, and the console says why.
 - **You can move the MP3 later.** Change `file` in the manifest you keep. Listeners who have the song on their device don't download it again, because the player knows it by its hash and not by its address.
-- **Let browsers ask for the manifest again**, as `no-cache` does here, or they may go on using the old address. `openSongFile` tells them to keep `manifest.json` for good, so with that, a changed manifest needs a new address.
+- **Let browsers ask for the manifest again**, as `no-cache` does here, or they may go on using the old address. If you let them keep it for good instead, a changed manifest needs a new address.
 - **For private songs with signed addresses**, keep the manifest as it is and fill in `file` when you send it: `{ ...manifest, file: signedAddress }`. The player asks for the manifest once and uses that address until it is closed, so it has to stay valid for as long as someone may listen.
 - **The waveform is yours to serve.** The player doesn't use it. If you asked for one, `waveform.bin` is next to the MP3, and `manifest.waveform.file` is only its name.

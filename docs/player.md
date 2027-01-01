@@ -107,7 +107,7 @@ You can set it at any time, also while it plays. It stays the same for every son
 
 You make the `AudioContext`, and it stays yours. You can share it between players and with the app's other sounds.
 
-- Make it with the [sample rate of the songs](server.md#sample-rate).
+- Make it with the [sample rate of the songs](preparing.md#sample-rate).
 - While it isn't running, the player is `suspended`: before the first click, after you suspend it, or during a phone call. Once it runs again, the player goes on with what it was doing.
 - Only `play`, `wind` and `scrub` try to resume it, so nothing else undoes it when you suspend it.
 - **Resume it at the start of the click**, not after loading something, because browsers may only allow it for a short time:

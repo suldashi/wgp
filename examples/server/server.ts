@@ -6,8 +6,8 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { openSongFile } from '@suldashi/wgp/serve';
 import { prepareSong, UnreadableAudio } from '@suldashi/wgp/transcode';
+import { openSongFile } from './serve.ts';
 
 /** What a page gets to know about a song, next to its manifest. */
 type Song = { id: string; title: string; added: number };

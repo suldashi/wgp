@@ -8,7 +8,7 @@ import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import { decodeManifest } from '../src/manifest.ts';
 import { BITRATES } from '../src/mp3.ts';
-import { openSongFile } from '../src/serve.ts';
+import { openSongFile } from '../examples/server/serve.ts';
 import { type PrepareOptions, prepareSong } from '../src/transcode.ts';
 
 let dir: string;
