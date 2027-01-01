@@ -184,6 +184,7 @@ Chunks have some bytes in common, so listeners download 1.09 times the size of t
 - A server that needs more than 10 seconds to start answering counts as stalled, every time.
 - A part whose size differs from the manifest is tried forever, and so is a server without `Range`.
 - A copied MP3 that ends in the middle of a sound is off by up to 0.03 in its last 1000 samples, whatever decodes it. The browser test allows that where two of them join, but nowhere else.
+- An MP3 that doesn't say how much silence its encoder added starts 529 samples later when it is encoded than when it is copied, because ffmpeg then leaves the decoder's delay in. Copied, it is closer to the original, and the same as in Apple's decoders.
 - Playback stops at a missing chunk. The app has to `seek` past it.
 - Changing the speed repeats what was on its way to the speakers, usually a few hundredths of a second, but more with Bluetooth.
 - At another speed than 1, changing the next song in the last 4 seconds starts the sound again from the same place.

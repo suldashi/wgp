@@ -125,7 +125,8 @@ One of the `chunks` looks like this:
 To play from 5 seconds on, the player downloads 108960 bytes from byte 96480, decodes them and leaves out the first 14353 samples. `encodeManifest` packs a manifest with `chunks` again.
 
 - **The bytes for every 5 seconds start early**, by 0.3 seconds or up to 1.6, because MP3 frames can't be decoded properly without the ones before. `skip` is exactly how much that is.
-- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first chunk, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, the padding stays, as in any other player.
+- **The padding that MP3 adds is undone.** At the start of the song it is the `skip` of the first chunk, and at the end the player stops at `totalSamples`. If a copied MP3 doesn't say how much its encoder added, that part stays, usually a few hundredths of a second.
+- **Times in such an MP3 differ between programs.** wgp still leaves out the delay of the decoder, which is always 529 samples, and so do Apple's decoders. ffmpeg, Chromium and Firefox don't, so their times are 12 ms later at 44.1 kHz, or 11 at 48. If your app compares times with ffmpeg's, `forceReencode` makes them agree, because ffmpeg then decodes the original.
 - **`sha256` is the hash of the whole MP3.** The player keeps a chunk on the device under that hash, the sample rate and its time, such as `7ee4…:48000:5`, so it finds it again at any address.
 
 [`src/manifest.ts`](../src/manifest.ts) describes every field, and how the positions are packed.
